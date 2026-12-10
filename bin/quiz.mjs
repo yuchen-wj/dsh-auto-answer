@@ -2,21 +2,22 @@
 /**
  * 命令行入口 —— 不依赖任何插件宿主。
  *
- *   node bin/xxt.mjs status
- *   node bin/xxt.mjs scan  --from 1 --to 99 --full
- *   node bin/xxt.mjs run   --dry-run
- *   node bin/xxt.mjs apply --answers '{"1":["C"],"71":["C","D"]}'
- *   node bin/xxt.mjs verify --answers-file wrong.json
- *   node bin/xxt.mjs fix   --answers '[{"n":62,"letters":["A","B","C","D"]}]'
+ *   node bin/quiz.mjs status
+ *   node bin/quiz.mjs scan  --from 1 --to 99 --full
+ *   node bin/quiz.mjs run   --dry-run
+ *   node bin/quiz.mjs apply --answers '{"1":["C"],"71":["C","D"]}'
+ *   node bin/quiz.mjs verify --answers-file wrong.json
+ *   node bin/quiz.mjs fix   --answers '[{"n":62,"letters":["A","B","C","D"]}]'
+ *   node bin/quiz.mjs redo  --dry-run
  *
  * --answers 接受两种写法：
  *   {"1":["C"],"71":["C","D"]}                  题号 -> 字母数组
  *   [{"n":1,"letters":["C"]},{"n":71,"letters":["C","D"]}]
  *
- * 只填充，不提交。提交 / 打开重做 / 查看错题详情都是人的操作。
+ * 只填充，不提交。手动边界见 README「人的活和程序的活」。
  */
 import { readFileSync } from 'node:fs'
-import { status, scan, run, applyAnswers, verify, fix } from '../lib/core.js'
+import { status, scan, run, redo, applyAnswers, verify, fix } from '../lib/core.js'
 
 function parseArgs(argv) {
   const out = { _: [] }
@@ -34,8 +35,7 @@ function parseArgs(argv) {
 
 function parseJson(text) {
   // Windows 侧编辑器/PowerShell 常给文件、参数塞个 UTF-8 BOM，先剥掉再解析
-  const clean = String(text).replace(/^\uFEFF/, '')
-  return JSON.parse(clean)
+  return JSON.parse(String(text).replace(/^\uFEFF/, ''))
 }
 
 function toList(parsed) {
@@ -50,28 +50,27 @@ function toList(parsed) {
 }
 
 function parseAnswers(args) {
-  if (args['answers-file']) {
-    return toList(parseJson(readFileSync(String(args['answers-file']), 'utf8')))
-  }
+  if (args['answers-file']) return toList(parseJson(readFileSync(String(args['answers-file']), 'utf8')))
   const raw = args.answers
   if (!raw) throw new Error('缺少 --answers 或 --answers-file')
   return toList(parseJson(raw))
 }
 
-const HELP = `学习通自动作答（只填充，不提交）
+const HELP = `屏幕答题自动填充（只填充，不提交）
 
-用法: node bin/xxt.mjs <命令> [参数]
+用法: node bin/quiz.mjs <命令> [参数]
 
 命令:
-  status                                看窗口/本页题数/是否已作答/题库条数
-  scan   [--from 1] [--to 999] [--full] 整页扫描（只读，约 0.9 秒/题）
+  status                                被选中的窗口 / 本页题数 / 是否已作答 / 题库条数
+  scan   [--from 1] [--to 999] [--full] 整页扫描（只读，约 0.9 秒/题），并报告步长是否偏大
   run    [--dry-run] [--force] [--threshold 0.86]   题库自动作答
   apply  --answers <json>               按答案整题点选（首次作答）
   verify --answers <json>               只比对，不点选
   fix    --answers <json>               只改不一致的题（重做用）
+  redo   [--dry-run]                    找「重做/再做一次」按钮并点击
 
 环境变量:
-  XXT_HOME   数据目录（题库 bank.json、工作文件）。默认 DSH_HOME/auto-answer，否则 ~/.xuexitong-answer
+  QUIZ_HOME   数据目录（题库、工作文件）。默认 $DSH_HOME/auto-answer，否则 ~/.quiz-autofill
 `
 
 const args = parseArgs(process.argv.slice(2))
@@ -86,6 +85,7 @@ try {
     case 'apply': out = await applyAnswers(parseAnswers(args)); break
     case 'verify': out = await verify(parseAnswers(args)); break
     case 'fix': out = await fix(parseAnswers(args)); break
+    case 'redo': out = await redo({ dryRun: !!(args['dry-run'] || args.dryRun) }); break
     case 'help':
     case '--help':
     case '-h': out = HELP; break

@@ -1,13 +1,13 @@
 {
-  "name": "xuexitong-auto-answer",
-  "version": "0.2.0",
-  "private": true,
+  "name": "quiz-autofill",
+  "version": "0.3.0",
+  "private": false,
   "type": "module",
-  "description": "学习通答题页自动作答（通用版）：Windows UI 自动化读题（不注入）、系统 OCR 认题干、本地题库匹配、按答案点选；提供命令行与插件适配层，只填充不提交。",
-  "keywords": ["xuexitong", "chaoxing", "automation", "uiautomation", "ocr", "cordis", "dsh-plugin"],
+  "description": "屏幕上任何答题页面的自动填充：Windows UI 自动化读题（不注入）、系统 OCR 认题干、按题号点选项、逐题回读。窗口与页面结构自适配，提供命令行与插件适配层，只填充不提交。",
+  "keywords": ["quiz", "automation", "uiautomation", "ocr", "windows", "cordis", "plugin", "xuexitong", "chaoxing"],
   "license": "MIT",
   "main": "lib/index.js",
-  "bin": { "xxt": "bin/xxt.mjs" },
+  "bin": { "quiz-autofill": "bin/quiz.mjs" },
   "exports": {
     ".": "./lib/index.js",
     "./core": "./lib/core.js",
@@ -15,10 +15,10 @@
     "./package.json": "./package.json"
   },
   "files": ["lib", "bin", "ps", "cordis.patch.yml", "README.md"],
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=22", "os": "win32" },
   "scripts": {
     "test": "node test/smoke.mjs",
-    "status": "node bin/xxt.mjs status"
+    "status": "node bin/quiz.mjs status"
   },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" }

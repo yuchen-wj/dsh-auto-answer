@@ -1,11 +1,10 @@
 /**
  * 冒烟测试：node test/smoke.mjs
- *   1) 模块能加载、六个工具都注册上（cordis 适配层）
+ *   1) 模块能加载、七个工具都注册上（cordis 适配层）
  *   2) 核心层不依赖宿主：core.js 的导出齐全
  *   3) 题库匹配桥在真实题目上给出正确选项
- *   4) 设 XXT_INTEGRATION=1 时，真的调用引擎拿一次页面状态（会开 powershell）
+ *   4) 设 QUIZ_INTEGRATION=1 时，真的调用引擎拿一次页面状态（会开 powershell）
  */
-import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,7 +20,7 @@ const ok = (name, cond, extra) => {
 
 console.log('\n[1] 模块与工具注册')
 const mod = await import(url('lib/index.js'))
-ok('导出 name', mod.name === 'xuexitong-answer')
+ok('导出 name', mod.name === 'quiz-autofill')
 ok('导出 apply', typeof mod.apply === 'function')
 
 const tools = {}
@@ -29,18 +28,19 @@ mod.apply({
   logger: () => ({ info() { }, warn() { }, error() { } }),
   tools: { register(def) { tools[def.name] = def; return () => { } } }
 })
-for (const name of ['xxt_status', 'xxt_scan', 'xxt_run', 'xxt_apply', 'xxt_verify', 'xxt_fix']) {
+for (const name of ['quiz_status', 'quiz_scan', 'quiz_run', 'quiz_apply', 'quiz_verify', 'quiz_fix', 'quiz_redo']) {
   ok('注册 ' + name, !!tools[name] && typeof tools[name].execute === 'function')
 }
-ok('xxt_scan 有 from/to/full 参数', !!tools.xxt_scan.parameters.properties.from && !!tools.xxt_scan.parameters.properties.full)
-ok('xxt_apply 要求 answers', JSON.stringify(tools.xxt_apply.parameters.required) === '["answers"]')
-ok('xxt_verify 要求 answers', JSON.stringify(tools.xxt_verify.parameters.required) === '["answers"]')
-ok('xxt_fix 要求 answers', JSON.stringify(tools.xxt_fix.parameters.required) === '["answers"]')
-ok('xxt_run 有 force 开关', !!tools.xxt_run.parameters.properties.force)
+ok('quiz_scan 有 from/to/full 参数', !!tools.quiz_scan.parameters.properties.from && !!tools.quiz_scan.parameters.properties.full)
+ok('quiz_apply 要求 answers', JSON.stringify(tools.quiz_apply.parameters.required) === '["answers"]')
+ok('quiz_verify 要求 answers', JSON.stringify(tools.quiz_verify.parameters.required) === '["answers"]')
+ok('quiz_fix 要求 answers', JSON.stringify(tools.quiz_fix.parameters.required) === '["answers"]')
+ok('quiz_run 有 force 开关', !!tools.quiz_run.parameters.properties.force)
+ok('quiz_redo 有 dryRun', !!tools.quiz_redo.parameters.properties.dryRun)
 
 console.log('\n[2] 核心层与宿主无关')
 const core = await import(url('lib/core.js'))
-for (const fn of ['status', 'scan', 'run', 'applyAnswers', 'verify', 'fix', 'probeState', 'digest', 'reportPlan']) {
+for (const fn of ['status', 'scan', 'run', 'redo', 'applyAnswers', 'verify', 'fix', 'probeState', 'digest', 'reportPlan']) {
   ok('core 导出 ' + fn, typeof core[fn] === 'function')
 }
 const { dataRoot, bankPath, workDir } = await import(url('lib/store.js'))
@@ -84,9 +84,9 @@ ok('判断映射到"对"', JSON.stringify(judge.letters) === '["A"]', JSON.strin
 const miss = matchQuestion({ n: 99, type: 'single', stem: '这是一道题库里绝对没有的题，内容完全不同', options: [{ letter: 'A', text: 'x' }] }, index, { threshold: 0.86, ambiguousFloor: 0.7 })
 ok('无关题不误命中', miss.status !== 'hit', miss.status)
 
-if (process.env.XXT_INTEGRATION === '1') {
-  console.log('\n[3] 集成：真的问一次引擎')
-  const out = await tools.xxt_status.execute({})
+if (process.env.QUIZ_INTEGRATION === '1') {
+  console.log('\n[4] 集成：真的问一次引擎')
+  const out = await tools.quiz_status.execute({})
   console.log(out.split('\n').map((l) => '    ' + l).join('\n'))
   ok('状态里有题库条数', /题库：/.test(out))
 }
