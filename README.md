@@ -128,6 +128,18 @@ powershell -File ps/xxt.ps1 -Action tree    -OutJson tree.json   # 页面结构�
 
 它用你的桌面权限、在你面前点控件。误点风险、截图残留、可读到的窗口内容都写在 [SECURITY.md](SECURITY.md) 里，别跳过。
 
+## 执行策略
+
+本工具**不使用** `-ExecutionPolicy Bypass`，系统策略照常生效。前置条件只有一条：`RemoteSigned`（Windows 默认档，本地脚本直接能跑）。
+
+被拦时的正常做法（不动机器级设置）：
+
+```powershell
+Get-ExecutionPolicy -List                                   # 先看当前是什么
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned         # 只改当前用户
+Unblock-File .\ps\xxt.ps1                                   # 仅当文件是从网上下载的
+```
+
 ## 开发
 
 ```powershell

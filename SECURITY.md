@@ -24,6 +24,8 @@
 - 不注入：不挂 CDP、不改客户端文件、不注入 JS。
 - 不写系统目录：只写 `QUIZ_HOME`（默认 `$DSH_HOME/auto-answer` 或 `~/.quiz-autofill`）。
 - 不点提交/交卷：名字含「提交」「交卷」的控件是黑名单。
+- **不绕过 PowerShell 执行策略**：不用 `-ExecutionPolicy Bypass`。策略拦截时只给正常解法
+  （`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` + `Unblock-File`），不改机器级策略。
 
 ## 建议用法
 
