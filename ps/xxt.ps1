@@ -1,5 +1,5 @@
 ﻿param(
-  [ValidateSet('scan', 'click', 'goto', 'answer', 'dump', 'sweep', 'pass', 'apply')]
+  [ValidateSet('scan', 'click', 'goto', 'answer', 'dump', 'sweep', 'pass', 'apply', 'verify', 'fix', 'probe')]
   [string]$Action = 'scan',
   [int]$Hwnd = 0,
   [int]$N = 0,
@@ -19,6 +19,8 @@
 # 说明：UIA 树里题干文字缺失（只有选项可选），所以题干必须 OCR。
 
 $ErrorActionPreference = 'Stop'
+# 子进程被 Node 以 UTF-8 读取，控制台默认是 GBK/936，不改成 UTF-8 中文会变乱码
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 [void][Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage, ContentType = WindowsRuntime]
@@ -321,7 +323,7 @@ function Get-ContentRect {
     return $best
 }
 
-function Do-Scan {
+function Do-Scan($skip = $null) {
     $qs = Get-Questions
     $cr = Get-ContentRect
     if (-not $cr) { throw '没找到内容区' }
@@ -329,6 +331,7 @@ function Do-Scan {
 
     $result = @()
     foreach ($q in $qs) {
+        if ($skip -and $skip.ContainsKey([int]$q.N)) { continue }  # 这一屏之前已经 OCR 过就不重复花钱
         $opts = Get-Options $q.El
         $stemBottom = if ($opts.Count) { ($opts | Measure-Object -Property Y -Minimum).Minimum } else { $q.Y + 60 }
         # 只处理完整落在滚动视口里的题，跨边界的不 OCR（会切半行）
@@ -425,6 +428,11 @@ function Get-Scroller {
 function Do-Pass([int]$from, [int]$to) {
     $sc = Get-Scroller
     if (-not $sc) { throw '找不到可滚动的题目容器' }
+
+    # 题目总数无障碍树里就有，先用它把上界收口，免得为了 1-20 题滚完整页
+    $treeMax = (Get-Questions | Measure-Object -Property N -Maximum).Maximum
+    if ($treeMax -and $to -gt $treeMax) { $to = [int]$treeMax }
+
     try { $sc.SetScrollPercent(-1, 0) } catch { }
     Start-Sleep -Milliseconds 800
     Reset-Shot
@@ -436,11 +444,15 @@ function Do-Pass([int]$from, [int]$to) {
 
     while ($rounds -lt 120) {
         $rounds++
-        $r = Do-Scan
+        $r = Do-Scan $seen
         foreach ($q in $r) {
             if ($q.n -ge $from -and $q.n -le $to -and -not $seen.ContainsKey([int]$q.n)) { $seen[[int]$q.n] = $q }
         }
         $pct = $sc.Current.VerticalScrollPercent
+        # 目标区间已经收齐就别再往下滚了
+        $maxSeen = 0
+        foreach ($k in $seen.Keys) { if ([int]$k -gt $maxSeen) { $maxSeen = [int]$k } }
+        if ($maxSeen -ge $to) { break }
         if ($pct -ge 99.5) { break }
         if ($pct -le $lastPct + 0.01 -and $rounds -gt 1) { break }  # 滚不动了
         $lastPct = $pct
@@ -449,6 +461,11 @@ function Do-Pass([int]$from, [int]$to) {
         Start-Sleep -Milliseconds 650
         Reset-Shot
     }
+
+    # 上界按实际题号收口：调用方常传 999，不夹住的话补扫会去找 96..999 这些根本不存在的题
+    $maxN = 0
+    foreach ($k in $seen.Keys) { if ([int]$k -gt $maxN) { $maxN = [int]$k } }
+    if ($maxN -ge $from -and $to -gt $maxN) { $to = $maxN }
 
     # 覆盖率兜底：逐个补扫漏掉的题
     $missing = @()
@@ -543,6 +560,83 @@ function Do-Apply([string]$PlanPath) {
     foreach ($f in $fail) { Write-Host "  ! $f" }
 }
 
+# 增量校验/修正：只跳到 plan 里点到的题号，读当前选择与期望比对。
+#   -Fix 关：只报告哪几题不一致，一个选项都不点
+#   -Fix 开：只点不一致的那几题，已经对上的直接跳过
+# 用途：这一页之前已经作答过（首题有选择），就不必整页 OCR 重扫，改哪题看哪题。
+function Do-Verify([string]$PlanPath, [switch]$Fix) {
+    if (-not (Test-Path $PlanPath)) { throw "计划文件不存在: $PlanPath" }
+    $plan = [System.IO.File]::ReadAllText((Resolve-Path $PlanPath).Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    $same = 0; $diff = 0; $fixed = 0; $fail = @(); $changed = @()
+    $lastJump = -100
+    foreach ($p in $plan) {
+        $n = [int]$p.n
+        $letters = ($p.letters -join '')
+        if (-not $letters) { continue }
+        if ($n - $lastJump -gt 3 -or $n -lt $lastJump) {
+            if (-not (JumpTo $n)) { $fail += "#$n 跳转失败"; continue }
+            $lastJump = $n
+        }
+        try {
+            $q = Get-Questions | Where-Object { $_.N -eq $n } | Select-Object -First 1
+            if (-not $q) { $fail += "#$n 找不到题目"; continue }
+            $want = Parse-Letters $letters
+            $wantSorted = ($want | Sort-Object) -join ''
+            $before = @((Get-Options $q.El) | Where-Object { $_.selected } | ForEach-Object { $_.letter })
+            $beforeSorted = ($before | Sort-Object) -join ''
+            if ($beforeSorted -eq $wantSorted) { $same++; continue }   # 已经对上，不点
+            $diff++
+            if (-not $Fix) { $changed += "#$n cur=$beforeSorted want=$wantSorted"; continue }
+            foreach ($o in (Get-Options $q.El)) {
+                $shouldBe = $want -contains $o.letter
+                if ($shouldBe -eq $o.selected) { continue }
+                [void](Set-Selected $o.El $shouldBe)
+            }
+            Start-Sleep -Milliseconds 260
+            $after = @((Get-Options $q.El) | Where-Object { $_.selected } | ForEach-Object { $_.letter })
+            $afterSorted = ($after | Sort-Object) -join ''
+            if ($afterSorted -eq $wantSorted) { $fixed++; Write-Host "#$n fixed $beforeSorted -> $afterSorted" }
+            else { $fail += "#$n 回读不符 期望:$wantSorted 实际:$afterSorted" }
+        }
+        catch { $fail += "#$n " + $_.Exception.Message }
+        Start-Sleep -Milliseconds 120
+    }
+    if ($Fix) { Write-Host "`n已对上 $same 题，改 $fixed 题，仍不一致 $($diff - $fixed) 题，失败 $($fail.Count) 题" }
+    else { Write-Host "`n已对上 $same 题，需要改 $diff 题" }
+    foreach ($c in $changed) { Write-Host "  ~ $c" }
+    foreach ($f in $fail) { Write-Host "  ! $f" }
+}
+
+# 快速探状态：只看当前视野，数已有选择的题 -> 判断这页是不是已经作答过。
+# 输出一行 PROBE {json}，给上层判断"要不要整页重扫"。
+function Do-Probe {
+    $qs = Get-Questions
+    $answered = 0
+    foreach ($q in $qs) {
+        $sel = @((Get-Options $q.El) | Where-Object { $_.selected })
+        if ($sel.Count) { $answered++ }
+    }
+    $minN = 0; $maxN = 0; $firstSel = ''
+    if ($qs.Count) {
+        $minN = [int](($qs | Measure-Object -Property N -Minimum).Minimum)
+        $maxN = [int](($qs | Measure-Object -Property N -Maximum).Maximum)
+        $q1 = $qs | Where-Object { $_.N -eq $minN } | Select-Object -First 1
+        if ($q1) {
+            $firstSel = @((Get-Options $q1.El) | Where-Object { $_.selected } | ForEach-Object { $_.letter })
+            $firstSel = ($firstSel | Sort-Object) -join ''
+        }
+    }
+    $obj = [pscustomobject]@{
+        questions      = $qs.Count
+        minN           = $minN
+        maxN           = $maxN
+        answeredInView = $answered
+        firstN         = $minN
+        firstSelected  = $firstSel
+    }
+    Write-Host ("PROBE " + ($obj | ConvertTo-Json -Compress))
+}
+
 function Do-Answer {
     $scan = Do-Scan
     if (-not $scan.Count) { return '视野内没有可处理的题' }
@@ -614,10 +708,12 @@ switch ($Action) {
         [void](Do-Answer)
     }
     'pass' {
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $p = Do-Pass $From $To
+        $sw.Stop()
         $json = $p.items | ConvertTo-Json -Depth 6
         [System.IO.File]::WriteAllText((Join-Path (Get-Location) $OutJson), $json, (New-Object System.Text.UTF8Encoding $false))
-        Write-Host "单向下滚 $($p.rounds) 屏，收齐 $($p.items.Count) 题（$From-$To），补扫 $($p.recovered) 题"
+        Write-Host ("单向下滚 {0} 屏，收齐 {1} 题（{2}-{3}），补扫 {4} 题，用时 {5:N1}s" -f $p.rounds, $p.items.Count, $From, $To, $p.recovered, ($sw.ElapsedMilliseconds / 1000))
         if ($p.missing.Count) { Write-Host "仍然缺: $($p.missing -join ',')" } else { Write-Host "覆盖率: 100% -> $OutJson" }
     }
     'sweep' {
@@ -631,5 +727,14 @@ switch ($Action) {
     }
     'apply' {
         Do-Apply $Plan
+    }
+    'verify' {
+        Do-Verify $Plan
+    }
+    'fix' {
+        Do-Verify $Plan -Fix
+    }
+    'probe' {
+        Do-Probe
     }
 }
