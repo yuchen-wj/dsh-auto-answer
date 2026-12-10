@@ -1,8 +1,9 @@
 /**
- * 插件冒烟测试：node test/smoke.mjs
- *   1) 模块能加载、四个工具都注册上
- *   2) 题库匹配桥在真实题目上给出正确选项
- *   3) 设 XXT_INTEGRATION=1 时，真的调用引擎拿一次页面状态（会开 powershell）
+ * 冒烟测试：node test/smoke.mjs
+ *   1) 模块能加载、六个工具都注册上（cordis 适配层）
+ *   2) 核心层不依赖宿主：core.js 的导出齐全
+ *   3) 题库匹配桥在真实题目上给出正确选项
+ *   4) 设 XXT_INTEGRATION=1 时，真的调用引擎拿一次页面状态（会开 powershell）
  */
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
@@ -20,7 +21,7 @@ const ok = (name, cond, extra) => {
 
 console.log('\n[1] 模块与工具注册')
 const mod = await import(url('lib/index.js'))
-ok('导出 name', mod.name === 'auto-answer')
+ok('导出 name', mod.name === 'xuexitong-answer')
 ok('导出 apply', typeof mod.apply === 'function')
 
 const tools = {}
@@ -37,7 +38,16 @@ ok('xxt_verify 要求 answers', JSON.stringify(tools.xxt_verify.parameters.requi
 ok('xxt_fix 要求 answers', JSON.stringify(tools.xxt_fix.parameters.required) === '["answers"]')
 ok('xxt_run 有 force 开关', !!tools.xxt_run.parameters.properties.force)
 
-console.log('\n[2] 匹配桥')
+console.log('\n[2] 核心层与宿主无关')
+const core = await import(url('lib/core.js'))
+for (const fn of ['status', 'scan', 'run', 'applyAnswers', 'verify', 'fix', 'probeState', 'digest', 'reportPlan']) {
+  ok('core 导出 ' + fn, typeof core[fn] === 'function')
+}
+const { dataRoot, bankPath, workDir } = await import(url('lib/store.js'))
+ok('数据目录可解析', typeof dataRoot() === 'string' && dataRoot().length > 0)
+ok('题库路径在工作目录下', bankPath().startsWith(dataRoot()) && workDir().startsWith(dataRoot()))
+
+console.log('\n[3] 匹配桥')
 const { buildIndex, matchQuestion } = await import(url('lib/match.js'))
 const items = [
   { type: 'single', stem: '1921年中国共产党成立后，（　）成为中国共产党人的重大时代课题。', answer: 'C' },
