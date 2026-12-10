@@ -1,20 +1,26 @@
 {
-  "name": "dsh-auto-answer",
-  "version": "0.1.0",
+  "name": "xuexitong-auto-answer",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "学习通答题页自动作答：UI 自动化读题（不注入）、Windows OCR 认题干、本地题库匹配、按答案点选。只填充不交卷。",
-  "keywords": ["dsh", "dsh-plugin", "deepseek-harness", "chaoxing", "xuexitong", "automation"],
+  "description": "学习通答题页自动作答（通用版）：Windows UI 自动化读题（不注入）、系统 OCR 认题干、本地题库匹配、按答案点选；提供命令行与插件适配层，只填充不提交。",
+  "keywords": ["xuexitong", "chaoxing", "automation", "uiautomation", "ocr", "cordis", "dsh-plugin"],
+  "license": "MIT",
   "main": "lib/index.js",
+  "bin": { "xxt": "bin/xxt.mjs" },
   "exports": {
     ".": "./lib/index.js",
+    "./core": "./lib/core.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
-  "files": ["lib", "ps", "cordis.patch.yml", "README.md"],
+  "files": ["lib", "bin", "ps", "cordis.patch.yml", "README.md"],
   "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node test/smoke.mjs",
+    "status": "node bin/xxt.mjs status"
+  },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" }
-  },
-  "license": "MIT"
+  }
 }
