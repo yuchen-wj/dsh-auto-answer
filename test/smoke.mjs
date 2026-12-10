@@ -28,11 +28,14 @@ mod.apply({
   logger: () => ({ info() { }, warn() { }, error() { } }),
   tools: { register(def) { tools[def.name] = def; return () => { } } }
 })
-for (const name of ['xxt_status', 'xxt_scan', 'xxt_run', 'xxt_apply']) {
+for (const name of ['xxt_status', 'xxt_scan', 'xxt_run', 'xxt_apply', 'xxt_verify', 'xxt_fix']) {
   ok('注册 ' + name, !!tools[name] && typeof tools[name].execute === 'function')
 }
 ok('xxt_scan 有 from/to/full 参数', !!tools.xxt_scan.parameters.properties.from && !!tools.xxt_scan.parameters.properties.full)
 ok('xxt_apply 要求 answers', JSON.stringify(tools.xxt_apply.parameters.required) === '["answers"]')
+ok('xxt_verify 要求 answers', JSON.stringify(tools.xxt_verify.parameters.required) === '["answers"]')
+ok('xxt_fix 要求 answers', JSON.stringify(tools.xxt_fix.parameters.required) === '["answers"]')
+ok('xxt_run 有 force 开关', !!tools.xxt_run.parameters.properties.force)
 
 console.log('\n[2] 匹配桥')
 const { buildIndex, matchQuestion } = await import(url('lib/match.js'))

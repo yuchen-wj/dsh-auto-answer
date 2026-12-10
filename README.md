@@ -48,19 +48,31 @@ New-Item -ItemType Junction `
 # 4. 重启 DSH
 ```
 
-重启后对话里多出四个工具：`xxt_status` / `xxt_scan` / `xxt_run` / `xxt_apply`。
+重启后对话里多出六个工具：`xxt_status` / `xxt_scan` / `xxt_run` / `xxt_apply` / `xxt_verify` / `xxt_fix`。
 
 ## 用
 
 ```
-xxt_status                     看一眼：窗口在不在、这页多少题、题库多少条
+xxt_status                     看一眼：窗口在不在、这页多少题、这页作答过没有、题库多少条
 xxt_scan   { "full": true }    只读扫描，把每道题的题干和选项列出来
-xxt_apply  { "answers": [ {"n": 3, "letters": ["C"]} ] }   自己给答案
+xxt_apply  { "answers": [ {"n": 3, "letters": ["C"]} ] }   自己给答案（整题重填）
+xxt_verify { "answers": [ {"n": 62, "letters": ["A","B","C","D"]} ] }  只比对，不点
+xxt_fix    { "answers": [ {"n": 62, "letters": ["A","B","C","D"]} ] }  只改不一致的题
 xxt_run    { "dryRun": true }  题库自动作答（先预演，不点）
 xxt_run                        {}  真点
 ```
 
 `xxt_run` 默认阈值 0.86：低于阈值不会瞎点，记为「疑似」留给你。
+
+## 重做 / 纠错：只改错的那几题
+
+**规矩：看到第一题已经有选择，就不要整页重扫。**
+
+- 整页重扫一次约 75 秒（95 题），慢在 OCR；而纠错根本不需要题干文字，只要选项的选中态。
+- `xxt_verify` 只跳到给定题号读选中态，把 `cur=` 与 `want=` 摆出来，一个选项都不点。
+- `xxt_fix` 做同一件事，但只点与 `want` 不一致的那几题，已对上的原样跳过，点完逐题回读。
+- `xxt_run` 会先探一次视野：首题已有选择就直接拒绝整页重填，让你走上面两个工具；确实要从头重排再加 `force: true`。
+- 前面已经填好、上一轮也校验过的题，不需要再验证一遍。
 
 ## 题库
 
@@ -96,7 +108,12 @@ node test/smoke.mjs            # 14 项：模块加载、四个工具注册、�
 $env:XXT_INTEGRATION=1; node test/smoke.mjs   # 多跑一项：真的问一次客户端
 ```
 
-引擎是 `ps/xxt.ps1` 一个文件：`scan` / `pass` / `apply` / `click` / `goto` / `dump` 六个动作，Node 侧只负责起子进程和读写 JSON。
+引擎是 `ps/xxt.ps1` 一个文件：`scan` / `pass` / `sweep` / `apply` / `verify` / `fix` / `probe` / `click` / `goto` / `dump` / `answer`。Node 侧只负责起子进程和读写 JSON。
+
+- `probe`：只看当前视野，数有几题已有选择，输出一行 `PROBE {json}`，用来判断"这页作答过没有"。
+- `verify` / `fix`：按 plan 逐题跳过去读选中态；`fix` 只点不一致的那几项。两者都不 OCR 题干。
+
+> 改 `ps/xxt.ps1` 时记得存成 **UTF-8 with BOM**：Windows PowerShell 5.1 读无 BOM 的 UTF-8 会按 GBK 解析，中文全乱、直接语法报错。
 
 ## 许可
 
