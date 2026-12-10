@@ -1,5 +1,5 @@
 ﻿param(
-  [ValidateSet('scan', 'click', 'goto', 'answer', 'dump', 'sweep', 'pass', 'apply', 'verify', 'fix', 'probe')]
+  [ValidateSet('scan', 'click', 'goto', 'answer', 'dump', 'sweep', 'pass', 'apply', 'verify', 'fix', 'probe', 'tree', 'redo')]
   [string]$Action = 'scan',
   [int]$Hwnd = 0,
   [int]$N = 0,
@@ -148,27 +148,48 @@ function Ocr-Bitmap([System.Drawing.Bitmap]$bmp) {
 
 # ---------------- 窗口与元素 ----------------
 
+# 数一个窗口里有多少单选框/复选框 —— 用来判断"这个窗口是不是答题页"，不认进程名、不认标题
+function Count-Options($root) {
+    $n = 0
+    try {
+        foreach ($e in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+            $ct = $e.Current.ControlType.ProgrammaticName
+            if ($ct -eq 'ControlType.RadioButton' -or $ct -eq 'ControlType.CheckBox') { $n++ }
+            if ($n -gt 300) { break }
+        }
+    } catch { }
+    return $n
+}
+
+# 选窗口：谁身上的选项控件多就是谁。学习通只是加分项，不是必要条件。
 function Find-TargetWindow {
     if ($Hwnd -ne 0) { return [IntPtr]$Hwnd }
-    $best = [IntPtr]::Zero; $bestArea = 0
-    $fallback = [IntPtr]::Zero; $fallbackArea = 0
+    $best = [IntPtr]::Zero; $bestScore = -1; $bestNote = ''
     foreach ($h in [X]::All()) {
-        if ([X]::Cls($h) -ne 'Chrome_WidgetWin_1') { continue }
         if (-not [X]::IsWindowVisible($h)) { continue }
         $r = [X]::Rect($h)
         $w = $r.Right - $r.Left; $ht = $r.Bottom - $r.Top
-        if ($w -lt 600) { continue }
-        $area = $w * $ht
-        if ($area -gt $fallbackArea) { $fallback = $h; $fallbackArea = $area }
+        if ($w -lt 400 -or $ht -lt 300) { continue }   # 任意尺寸都行，只挡掉弹窗/工具条
+        $title = [X]::Title($h)
         $proc = try { (Get-Process -Id ([X]::Pid($h)) -ErrorAction Stop).ProcessName } catch { '' }
-        if ($proc -match 'cxstudy|xuexi|chaoxing' -and $area -gt $bestArea) { $best = $h; $bestArea = $area }
+        if ([string]::IsNullOrWhiteSpace($title) -and [string]::IsNullOrWhiteSpace($proc)) { continue }
+        $root = $null
+        try { $root = [System.Windows.Automation.AutomationElement]::FromHandle($h) } catch { continue }
+        if (-not $root) { continue }
+        $opts = Count-Options $root
+        if ($opts -lt 4) { continue }                  # 没有一组选项，肯定不是答题页
+        $bonus = if ($proc -match 'cxstudy|xuexi|chaoxing') { 20 } else { 0 }
+        $score = $opts + $bonus
+        if ($score -gt $bestScore) {
+            $bestScore = $score; $best = $h
+            $bestNote = ("{0} | {1} | {2} 个选项控件" -f $proc, $title, $opts)
+        }
     }
-    if ($best -ne [IntPtr]::Zero) { return $best }
-    if ($fallback -ne [IntPtr]::Zero) {
-        Write-Warning '没找到 cxstudy 进程的窗口，退回最大的 Chromium 窗口'
-        return $fallback
+    if ($best -eq [IntPtr]::Zero) {
+        throw '没找到带选项控件的窗口：把答题页切到前台（别最小化），确认这一页真的能看到题目'
     }
-    throw '没找到学习通窗口（Chrome_WidgetWin_1）'
+    Write-Host "target: $bestNote"
+    return $best
 }
 
 $script:Root = $null
@@ -185,7 +206,7 @@ function Get-QIndex($el) {
     return 0
 }
 
-function Get-Questions {
+function Get-QuestionsByLabel {
     $out = @()
     foreach ($e in (Get-Flat)) {
         if ($e.Current.ControlType.ProgrammaticName -ne 'ControlType.Group') { continue }
@@ -195,6 +216,61 @@ function Get-Questions {
         $out += [pscustomobject]@{ N = $n; El = $e; X = [int]$r.X; Y = [int]$r.Y; W = [int]$r.Width; H = [int]$r.Height }
     }
     return $out | Sort-Object N
+}
+
+# 通用式：不认名字，只认结构 —— 一个容器里装着 2~12 个单选/复选框，就是一道题。
+# 给不写「题目 N.」的客户端兜底；题号由 Do-Pass 按从上到下的遇到顺序编。
+function Get-QuestionsByStructure {
+    $opts = @()
+    foreach ($e in (Get-Flat)) {
+        $ct = $e.Current.ControlType.ProgrammaticName
+        if ($ct -eq 'ControlType.RadioButton' -or $ct -eq 'ControlType.CheckBox') { $opts += $e }
+    }
+    if ($opts.Count -lt 2) { return @() }
+
+    $count = @{}; $refs = @{}
+    foreach ($o in $opts) {
+        $cur = $o
+        for ($d = 0; $d -lt 6; $d++) {
+            $p = $null
+            try { $p = $cur.Parent } catch { $p = $null }
+            if (-not $p) { break }
+            $rid = ($p.GetRuntimeId() -join '-')
+            if (-not $count.ContainsKey($rid)) { $count[$rid] = 0 }
+            $count[$rid] = [int]$count[$rid] + 1
+            if (-not $refs.ContainsKey($rid)) { $refs[$rid] = $p }
+            $cur = $p
+        }
+    }
+
+    $picked = @{}
+    foreach ($o in $opts) {
+        $cur = $o
+        for ($d = 0; $d -lt 6; $d++) {
+            $p = $null
+            try { $p = $cur.Parent } catch { $p = $null }
+            if (-not $p) { break }
+            $rid = ($p.GetRuntimeId() -join '-')
+            $c = [int]$count[$rid]
+            if ($c -ge 2 -and $c -le 12) { $picked[$rid] = $p; break }
+            $cur = $p
+        }
+    }
+
+    $out = @()
+    foreach ($rid in $picked.Keys) {
+        $el = $picked[$rid]
+        $r = $el.Current.BoundingRectangle
+        if ($r.Width -le 0 -or $r.Height -le 0) { continue }
+        $out += [pscustomobject]@{ N = 0; El = $el; X = [int]$r.X; Y = [int]$r.Y; W = [int]$r.Width; H = [int]$r.Height }
+    }
+    return $out | Sort-Object Y, X
+}
+
+function Get-Questions {
+    $byLabel = @(Get-QuestionsByLabel)
+    if ($byLabel.Count) { return $byLabel }
+    return @(Get-QuestionsByStructure)
 }
 
 function Get-Options($group) {
@@ -331,7 +407,7 @@ function Do-Scan($skip = $null) {
 
     $result = @()
     foreach ($q in $qs) {
-        if ($skip -and $skip.ContainsKey([int]$q.N)) { continue }  # 这一屏之前已经 OCR 过就不重复花钱
+        if ($q.N -gt 0 -and $skip -and $skip.ContainsKey([int]$q.N)) { continue }  # 这一屏之前已经 OCR 过就不重复花钱
         $opts = Get-Options $q.El
         $stemBottom = if ($opts.Count) { ($opts | Measure-Object -Property Y -Minimum).Minimum } else { $q.Y + 60 }
         # 只处理完整落在滚动视口里的题，跨边界的不 OCR（会切半行）
@@ -347,10 +423,13 @@ function Do-Scan($skip = $null) {
             elseif ($opts.Count -and $opts[0].kind -eq 'check') { $type = 'multi' }
             elseif ($opts.Count) { $type = 'single' }
         }
+        $rid = ''
+        try { $rid = ($q.El.GetRuntimeId() -join '-') } catch { }
         $result += [pscustomobject]@{
             n       = $q.N
             type    = $type
             stem    = $stem
+            rid     = $rid
             y       = $q.Y
             h       = $q.H
             options = @($opts | ForEach-Object { [pscustomobject]@{ letter = $_.letter; text = $_.text; selected = $_.selected; y = $_.Y; h = $_.H } })
@@ -425,27 +504,41 @@ function Get-Scroller {
 }
 
 # 单向下滚 + 覆盖率证明：不跳来跳去，也不用猜什么时候该停
+# 步长按当前视口算（窗口多大都自适应）；扫完统计缺口，缺得多说明步长偏大。
 function Do-Pass([int]$from, [int]$to) {
     $sc = Get-Scroller
     if (-not $sc) { throw '找不到可滚动的题目容器' }
 
+    $labelMode = @(Get-QuestionsByLabel).Count -gt 0
     # 题目总数无障碍树里就有，先用它把上界收口，免得为了 1-20 题滚完整页
-    $treeMax = (Get-Questions | Measure-Object -Property N -Maximum).Maximum
-    if ($treeMax -and $to -gt $treeMax) { $to = [int]$treeMax }
+    if ($labelMode) {
+        $treeMax = (Get-Questions | Measure-Object -Property N -Maximum).Maximum
+        if ($treeMax -and $to -gt $treeMax) { $to = [int]$treeMax }
+    }
 
     try { $sc.SetScrollPercent(-1, 0) } catch { }
     Start-Sleep -Milliseconds 800
     Reset-Shot
 
-    $seen = @{}
+    $seen = @{}       # 题号 -> 题目
+    $seenRid = @{}    # 无题号模式下的去重
+    $seq = 0
     $rounds = 0
-    $step = [Math]::Max(1.0, [Math]::Min(30.0, $sc.Current.VerticalViewSize * 0.62))
+    $view = $sc.Current.VerticalViewSize
+    $step = [Math]::Max(1.0, [Math]::Min(30.0, $view * 0.62))
     $lastPct = -1.0
 
     while ($rounds -lt 120) {
         $rounds++
-        $r = Do-Scan $seen
+        $r = Do-Scan $(if ($labelMode) { $seen } else { $null })
         foreach ($q in $r) {
+            if ($q.n -le 0) {
+                $key = if ($q.rid) { $q.rid } else { "y$($q.y)" }
+                if ($seenRid.ContainsKey($key)) { continue }
+                $seenRid[$key] = $true
+                $seq++
+                $q.n = $seq
+            }
             if ($q.n -ge $from -and $q.n -le $to -and -not $seen.ContainsKey([int]$q.n)) { $seen[[int]$q.n] = $q }
         }
         $pct = $sc.Current.VerticalScrollPercent
@@ -467,7 +560,7 @@ function Do-Pass([int]$from, [int]$to) {
     foreach ($k in $seen.Keys) { if ([int]$k -gt $maxN) { $maxN = [int]$k } }
     if ($maxN -ge $from -and $to -gt $maxN) { $to = $maxN }
 
-    # 覆盖率兜底：逐个补扫漏掉的题
+    # 覆盖率兜底：逐个跳过去补扫漏掉的题
     $missing = @()
     for ($i = $from; $i -le $to; $i++) { if (-not $seen.ContainsKey($i)) { $missing += $i } }
     foreach ($i in $missing) {
@@ -482,7 +575,23 @@ function Do-Pass([int]$from, [int]$to) {
     foreach ($k in ($seen.Keys | Sort-Object)) { $out += $seen[$k] }
     $stillMissing = @()
     for ($i = $from; $i -le $to; $i++) { if (-not $seen.ContainsKey($i)) { $stillMissing += $i } }
-    return [pscustomobject]@{ items = $out; rounds = $rounds; recovered = $missing.Count; missing = $stillMissing }
+
+    # 缺口分析：连续缺（a,b 都缺）= 步长偏大；单题缺 = 边界切半，补扫能救
+    $gapRun = 0; $gapRunMax = 0
+    for ($i = $from; $i -le $to; $i++) {
+        if ($seen.ContainsKey($i)) { $gapRun = 0 }
+        else { $gapRun++; if ($gapRun -gt $gapRunMax) { $gapRunMax = $gapRun } }
+    }
+    $hint = ''
+    if ($gapRunMax -ge 2) {
+        $next = [Math]::Max(1.0, [Math]::Round($view * 0.62 / ($gapRunMax + 1), 1))
+        $hint = "连续漏 $gapRunMax 题：步长偏大（当前步长约 $([Math]::Round($view * 0.62,1))% 视口），建议降到 $next% 左右"
+    }
+
+    return [pscustomobject]@{
+        items = $out; rounds = $rounds; recovered = $missing.Count; missing = $stillMissing
+        labelMode = $labelMode; stepPct = [Math]::Round($view * 0.62, 1); gapHint = $hint
+    }
 }
 
 # 滚动扫全页：跳题 -> 扫描 -> 取视野内最大题号继续
@@ -637,9 +746,64 @@ function Do-Probe {
     Write-Host ("PROBE " + ($obj | ConvertTo-Json -Compress))
 }
 
+# 把当前无障碍树 dump 成 JSON：题目一个都认不出来时用它核对选择器
+function Do-Tree([string]$out) {
+    $rows = @()
+    foreach ($e in (Get-Flat)) {
+        if ($rows.Count -ge 600) { break }
+        try {
+            $c = $e.Current
+            $r = $c.BoundingRectangle
+            $rows += [pscustomobject]@{
+                type = $c.ControlType.ProgrammaticName
+                name = $c.Name
+                aid  = $c.AutomationId
+                cls  = $c.ClassName
+                x    = [int]$r.X
+                y    = [int]$r.Y
+                w    = [int]$r.Width
+                h    = [int]$r.Height
+            }
+        } catch { }
+    }
+    [System.IO.File]::WriteAllText((Join-Path (Get-Location) $out), ($rows | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding $false))
+    Write-Host ("tree: {0} 个元素 -> {1}" -f $rows.Count, $out)
+}
+
+# 找「重做 / 再做一次 / 重新练习」按钮并点它。
+# 只在明确调用 redo 时执行；提交/交卷永远是黑名单。
+function Do-Redo {
+    $pat = '重做|再做一次|重新做|重新练习|再练|重考|重新答题'
+    $cands = @()
+    foreach ($e in (Get-Flat)) {
+        $ct = $e.Current.ControlType.ProgrammaticName
+        if ($ct -ne 'ControlType.Button' -and $ct -ne 'ControlType.Hyperlink' -and $ct -ne 'ControlType.Text') { continue }
+        $nm = $e.Current.Name
+        if ([string]::IsNullOrWhiteSpace($nm)) { continue }
+        if ($nm -notmatch $pat) { continue }
+        $r = $e.Current.BoundingRectangle
+        if ($r.Width -le 0 -or $r.Height -le 0) { continue }
+        $cands += [pscustomobject]@{
+            name = ($nm -replace '\s+', ' ').Trim(); type = $ct; el = $e
+            y = [int]$r.Y; isText = ($ct -eq 'ControlType.Text')
+        }
+    }
+    if (-not $cands.Count) {
+        Write-Host '没找到「重做」按钮：可能要先点进作业详情，或这一页本来就是可作答状态'
+        return
+    }
+    Write-Host ("候选: " + (($cands | ForEach-Object { "$($_.name)" }) -join ' , '))
+    $hit = $cands | Sort-Object isText, y | Select-Object -First 1
+    if ($DryRun) { Write-Host ("dry: 本应点击「" + $hit.name + "」"); return }
+    $how = ''
+    try { $how = Invoke-Element $hit.el } catch { $how = 'invoke失败:' + $_.Exception.Message }
+    Start-Sleep -Milliseconds 1500
+    Reset-Shot
+    Write-Host ("已点击「$($hit.name)」($how)")
+}
+
 function Do-Answer {
-    $scan = Do-Scan
-    if (-not $scan.Count) { return '视野内没有可处理的题' }
+    $scan = Do-Scan    if (-not $scan.Count) { return '视野内没有可处理的题' }
 
     if (-not (Test-Path $Bank)) { throw "题库文件不存在: $Bank" }
     $rawText = [System.IO.File]::ReadAllText((Resolve-Path $Bank).Path, [System.Text.Encoding]::UTF8)
@@ -713,8 +877,18 @@ switch ($Action) {
         $sw.Stop()
         $json = $p.items | ConvertTo-Json -Depth 6
         [System.IO.File]::WriteAllText((Join-Path (Get-Location) $OutJson), $json, (New-Object System.Text.UTF8Encoding $false))
-        Write-Host ("单向下滚 {0} 屏，收齐 {1} 题（{2}-{3}），补扫 {4} 题，用时 {5:N1}s" -f $p.rounds, $p.items.Count, $From, $To, $p.recovered, ($sw.ElapsedMilliseconds / 1000))
+        Write-Host ("单向下滚 {0} 屏，收齐 {1} 题（{2}-{3}），补扫 {4} 题，步长 {5}%，用时 {6:N1}s" -f $p.rounds, $p.items.Count, $From, $To, $p.recovered, $p.stepPct, ($sw.ElapsedMilliseconds / 1000))
+        Write-Host ("编号方式: " + $(if ($p.labelMode) { '题号（Group 名字）' } else { '按出现顺序（页面没有题号标签）' }))
         if ($p.missing.Count) { Write-Host "仍然缺: $($p.missing -join ',')" } else { Write-Host "覆盖率: 100% -> $OutJson" }
+        if ($p.gapHint) { Write-Host ("步长分析: " + $p.gapHint) }
+        # 一题都没认出来，多半是页面结构变了：把无障碍树 dump 一份，方便核对选择器
+        if ($p.items.Count -eq 0) { Do-Tree 'shots\tree.json' }
+    }
+    'redo' {
+        Do-Redo
+    }
+    'tree' {
+        Do-Tree $(if ($OutJson) { $OutJson } else { 'shots\tree.json' })
     }
     'sweep' {
         $r = Do-Sweep $From $To
