@@ -1,0 +1,9 @@
+node_modules/
+work/
+shots/
+*.png
+*.log
+bank.json
+scan.json
+plan.json
+.DS_Store

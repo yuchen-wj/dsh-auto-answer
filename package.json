@@ -1,0 +1,20 @@
+{
+  "name": "dsh-auto-answer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "学习通答题页自动作答：UI 自动化读题（不注入）、Windows OCR 认题干、本地题库匹配、按答案点选。只填充不交卷。",
+  "keywords": ["dsh", "dsh-plugin", "deepseek-harness", "chaoxing", "xuexitong", "automation"],
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib", "ps", "cordis.patch.yml", "README.md"],
+  "engines": { "node": ">=22" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  },
+  "license": "MIT"
+}

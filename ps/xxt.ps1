@@ -1,0 +1,635 @@
+﻿param(
+  [ValidateSet('scan', 'click', 'goto', 'answer', 'dump', 'sweep', 'pass', 'apply')]
+  [string]$Action = 'scan',
+  [int]$Hwnd = 0,
+  [int]$N = 0,
+  [int]$From = 1,
+  [int]$To = 95,
+  [string]$Letters = '',
+  [string]$Bank = 'extension\data\sample-bank.json',
+  [string]$Plan = '',
+  [switch]$DryRun,
+  [string]$OutJson = 'shots\scan.json',
+  [string]$Shot = 'shots\xxt-live.png'
+)
+
+# 学习通客户端（Chromium 壳）答题页工具 —— 不注入、不挂钩：
+#   读：UI Automation 取题目结构与选项，题干走截图 + Windows 自带 OCR
+#   写：UIA Invoke/SelectionItem 点选项（等价于真人点击，不移动鼠标、不需要窗口置顶）
+# 说明：UIA 树里题干文字缺失（只有选项可选），所以题干必须 OCR。
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+[void][Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage, ContentType = WindowsRuntime]
+[void][Windows.Storage.Streams.DataWriter, Windows.Storage, ContentType = WindowsRuntime]
+[void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
+[void][Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType = WindowsRuntime]
+[void][Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
+
+# ---------------- Win32 ----------------
+
+$cs = @'
+using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+public class X {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  static EnumProc _keep;
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  public struct RECT { public int Left, Top, Right, Bottom; }
+  public static void Dpi() { try { SetProcessDPIAware(); } catch {} }
+  public static List<IntPtr> All() { var l = new List<IntPtr>(); _keep = delegate(IntPtr h, IntPtr i) { l.Add(h); return true; }; EnumWindows(_keep, IntPtr.Zero); return l; }
+  public static string Cls(IntPtr h) { var s = new StringBuilder(256); GetClassNameW(h, s, 256); return s.ToString(); }
+  public static string Title(IntPtr h) { var s = new StringBuilder(512); GetWindowTextW(h, s, 512); return s.ToString(); }
+  public static RECT Rect(IntPtr h) { RECT r; GetWindowRect(h, out r); return r; }
+  public static uint Pid(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
+  public static bool Grab(IntPtr h, string path) {
+    RECT r = Rect(h); int w = r.Right - r.Left, ht = r.Bottom - r.Top;
+    if (w <= 0 || ht <= 0) return false;
+    using (var bmp = new System.Drawing.Bitmap(w, ht)) {
+      using (var g = System.Drawing.Graphics.FromImage(bmp)) {
+        IntPtr hdc = g.GetHdc(); bool ok = PrintWindow(h, hdc, 2); g.ReleaseHdc(hdc);
+        if (!ok) g.CopyFromScreen(r.Left, r.Top, 0, 0, new System.Drawing.Size(w, ht));
+      }
+      bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+    }
+    return true;
+  }
+}
+'@
+if (-not ('X' -as [type])) { Add-Type -TypeDefinition $cs -ReferencedAssemblies System.Drawing }
+[X]::Dpi() | Out-Null
+
+# ---------------- OCR ----------------
+
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+        $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    })[0]
+
+function Await($WinRtTask, $ResultType) {
+    $m = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $t = $m.Invoke($null, @($WinRtTask))
+    $t.Wait(30000) | Out-Null
+    $t.Result
+}
+
+$script:OcrEngine = $null
+function Get-OcrEngine {
+    if ($script:OcrEngine) { return $script:OcrEngine }
+    $lang = New-Object Windows.Globalization.Language 'zh-Hans-CN'
+    $e = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+    if (-not $e) { $e = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
+    if (-not $e) { throw 'no OCR engine' }
+    $script:OcrEngine = $e
+    return $e
+}
+
+# Bitmap -> 文本。走内存流，避开 StorageFile 对非应用目录的拒绝。
+function Ocr-Bitmap([System.Drawing.Bitmap]$bmp) {
+    $ms = New-Object System.IO.MemoryStream
+    $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bytes = $ms.ToArray(); $ms.Dispose()
+    $ras = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+    $dw = New-Object Windows.Storage.Streams.DataWriter($ras.GetOutputStreamAt(0))
+    $dw.WriteBytes($bytes)
+    [void](Await ($dw.StoreAsync()) ([uint32]))
+    [void]$dw.DetachStream()
+    $ras.Seek(0)
+    $dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $sb = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $res = Await ((Get-OcrEngine).RecognizeAsync($sb)) ([Windows.Media.Ocr.OcrResult])
+
+    # Windows OCR 对多行块的输出顺序不可靠（会按列返回），必须自己按坐标重排：
+    # 先按 Y 聚成行，行内按 X 排。
+    $items = @()
+    foreach ($line in $res.Lines) {
+        $ws = @($line.Words)
+        if ($ws.Count -eq 0) { continue }
+        $ys = @($ws | ForEach-Object { [double]$_.BoundingRect.Y })
+        $xs = @($ws | ForEach-Object { [double]$_.BoundingRect.X })
+        $items += [pscustomobject]@{
+            y = [double](($ys | Measure-Object -Minimum).Minimum)
+            x = [double](($xs | Measure-Object -Minimum).Minimum)
+            t = [string]$line.Text
+        }
+    }
+    if ($items.Count -eq 0) { return '' }
+
+    $sorted = @($items | Sort-Object y, x)
+
+    $rows = @()
+    $curY = [double]::NaN
+    foreach ($it in $sorted) {
+        $y = [double]$it.y
+        if ($rows.Count -eq 0 -or [Math]::Abs($y - $curY) -gt 12) {
+            $rows += , @($it)
+            $curY = $y
+        } else {
+            $rows[$rows.Count - 1] = @($rows[$rows.Count - 1]) + $it
+        }
+    }
+
+    $lines = @()
+    foreach ($row in $rows) {
+        $parts = @($row | Sort-Object x | ForEach-Object { [string]$_.t })
+        $lines += ($parts -join ' ')
+    }
+    return ([string]($lines -join ' '))
+}
+
+# ---------------- 窗口与元素 ----------------
+
+function Find-TargetWindow {
+    if ($Hwnd -ne 0) { return [IntPtr]$Hwnd }
+    $best = [IntPtr]::Zero; $bestArea = 0
+    $fallback = [IntPtr]::Zero; $fallbackArea = 0
+    foreach ($h in [X]::All()) {
+        if ([X]::Cls($h) -ne 'Chrome_WidgetWin_1') { continue }
+        if (-not [X]::IsWindowVisible($h)) { continue }
+        $r = [X]::Rect($h)
+        $w = $r.Right - $r.Left; $ht = $r.Bottom - $r.Top
+        if ($w -lt 600) { continue }
+        $area = $w * $ht
+        if ($area -gt $fallbackArea) { $fallback = $h; $fallbackArea = $area }
+        $proc = try { (Get-Process -Id ([X]::Pid($h)) -ErrorAction Stop).ProcessName } catch { '' }
+        if ($proc -match 'cxstudy|xuexi|chaoxing' -and $area -gt $bestArea) { $best = $h; $bestArea = $area }
+    }
+    if ($best -ne [IntPtr]::Zero) { return $best }
+    if ($fallback -ne [IntPtr]::Zero) {
+        Write-Warning '没找到 cxstudy 进程的窗口，退回最大的 Chromium 窗口'
+        return $fallback
+    }
+    throw '没找到学习通窗口（Chrome_WidgetWin_1）'
+}
+
+$script:Root = $null
+function Get-Root { if (-not $script:Root) { $script:Root = [System.Windows.Automation.AutomationElement]::FromHandle((Find-TargetWindow)) }; $script:Root }
+
+function Get-Flat {
+    (Get-Root).FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+}
+
+# "题目 12." -> 12
+function Get-QIndex($el) {
+    $m = [regex]::Match($el.Current.Name, '(\d+)\s*\.')
+    if ($m.Success) { return [int]$m.Groups[1].Value }
+    return 0
+}
+
+function Get-Questions {
+    $out = @()
+    foreach ($e in (Get-Flat)) {
+        if ($e.Current.ControlType.ProgrammaticName -ne 'ControlType.Group') { continue }
+        $n = Get-QIndex $e
+        if ($n -le 0) { continue }
+        $r = $e.Current.BoundingRectangle
+        $out += [pscustomobject]@{ N = $n; El = $e; X = [int]$r.X; Y = [int]$r.Y; W = [int]$r.Width; H = [int]$r.Height }
+    }
+    return $out | Sort-Object N
+}
+
+function Get-Options($group) {
+    $kids = $group.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    $out = @()
+    foreach ($k in $kids) {
+        $ct = $k.Current.ControlType.ProgrammaticName
+        if ($ct -ne 'ControlType.RadioButton' -and $ct -ne 'ControlType.CheckBox') { continue }
+        $raw = $k.Current.Name
+        $m = [regex]::Match($raw, '^\s*([A-Ha-h])\s*(.*)$')
+        $letter = ''; $text = $raw
+        if ($m.Success) { $letter = $m.Groups[1].Value.ToUpper(); $text = $m.Groups[2].Value }
+        $text = $text -replace '选择\s*$', ''
+        $text = $text.Trim()
+        $sel = Get-OptionState $k
+        $r = $k.Current.BoundingRectangle
+        $out += [pscustomobject]@{
+            letter = $letter; text = $text; selected = $sel
+            kind = $(if ($ct -eq 'ControlType.RadioButton') { 'radio' } else { 'check' })
+            X = [int]$r.X; Y = [int]$r.Y; W = [int]$r.Width; H = [int]$r.Height; El = $k
+        }
+    }
+    return $out
+}
+
+function Get-TypeFromText([string]$t) {
+    if ($t -match '多选') { return 'multi' }
+    if ($t -match '判断') { return 'judge' }
+    if ($t -match '单选') { return 'single' }
+    if ($t -match '填空') { return 'fill' }
+    if ($t -match '简答|问答|论述') { return 'short' }
+    return ''
+}
+
+# ---------------- 截图与题干 OCR ----------------
+
+$script:ShotPath = $null
+$script:Bmp = $null
+$script:Origin = $null
+
+function Get-Shot {
+    if ($script:Bmp) { return $script:Bmp }
+    $h = (Get-Root).Current.NativeWindowHandle
+    $r = [X]::Rect([IntPtr]$h)
+    $script:Origin = @{ X = $r.Left; Y = $r.Top }
+    $dir = Split-Path -Parent $Shot
+    if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
+    [void][X]::Grab([IntPtr]$h, (Join-Path (Get-Location) $Shot))
+    $script:Bmp = [System.Drawing.Bitmap]::FromFile((Join-Path (Get-Location) $Shot))
+    return $script:Bmp
+}
+
+function Get-StemText($q, $options) {
+    $bmp = Get-Shot
+    $oy = $script:Origin.Y; $ox = $script:Origin.X
+    $top = $q.Y
+    $bottom = if ($options.Count) { ($options | Measure-Object -Property Y -Minimum).Minimum } else { $q.Y + $q.H }
+    $h = $bottom - $top - 2
+    if ($h -lt 24) { $h = 60 }
+    $x = $q.X + 4
+    $w = $q.W - 8
+    $cropX = $x - $ox; $cropY = $top - $oy
+    if ($cropX -lt 0) { $cropX = 0 }
+    if ($cropY -lt 0) { $cropY = 0 }
+    if ($cropX + $w -gt $bmp.Width) { $w = $bmp.Width - $cropX }
+    if ($cropY + $h -gt $bmp.Height) { $h = $bmp.Height - $cropY }
+    if ($w -le 0 -or $h -le 0) { return '' }
+    $rect = New-Object System.Drawing.Rectangle $cropX, $cropY, $w, $h
+    $small = $bmp.Clone($rect, $bmp.PixelFormat)
+    $scale = 2
+    $big = New-Object System.Drawing.Bitmap ($w * $scale), ($h * $scale)
+    $g = [System.Drawing.Graphics]::FromImage($big)
+    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.DrawImage($small, 0, 0, $w * $scale, $h * $scale)
+    $g.Dispose(); $small.Dispose()
+    $text = Ocr-Bitmap $big
+    $big.Dispose()
+    return $text
+}
+
+# ---------------- 动作 ----------------
+
+function Invoke-Element($el) {
+    $p = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); return 'invoke' }
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $p.Select(); return 'select' }
+    throw '元素不支持 Invoke/SelectionItem'
+}
+
+function Set-Selected($el, [bool]$want) {
+    $p = $null
+    # 复选框只支持 TogglePattern，单选框走 SelectionItemPattern/InvokePattern
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) {
+        $on = ($p.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On)
+        if ($on -eq $want) { return 'already' }
+        $p.Toggle()
+        return 'toggle'
+    }
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) {
+        if ($p.Current.IsSelected -eq $want) { return 'already' }
+        $p.Select()
+        return 'select'
+    }
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) {
+        $p.Invoke()
+        return 'invoke'
+    }
+    throw '元素不支持 Toggle/SelectionItem/Invoke'
+}
+
+function Get-OptionState($el) {
+    $p = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { return [bool]$p.Current.IsSelected }
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { return ($p.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) }
+    return $false
+}
+
+function Get-ContentRect {
+    $best = $null; $bestArea = 0
+    foreach ($e in (Get-Flat)) {
+        if ($e.Current.ControlType.ProgrammaticName -ne 'ControlType.Document') { continue }
+        $r = $e.Current.BoundingRectangle
+        $a = $r.Width * $r.Height
+        if ($a -gt $bestArea) { $best = $r; $bestArea = $a }
+    }
+    return $best
+}
+
+function Do-Scan {
+    $qs = Get-Questions
+    $cr = Get-ContentRect
+    if (-not $cr) { throw '没找到内容区' }
+    $top = $cr.Top; $bottom = $cr.Bottom
+
+    $result = @()
+    foreach ($q in $qs) {
+        $opts = Get-Options $q.El
+        $stemBottom = if ($opts.Count) { ($opts | Measure-Object -Property Y -Minimum).Minimum } else { $q.Y + 60 }
+        # 只处理完整落在滚动视口里的题，跨边界的不 OCR（会切半行）
+        if ($q.Y -lt ($top - 2)) { continue }
+        if ($stemBottom -gt ($bottom - 4)) { continue }
+        if ($stemBottom - $q.Y -lt 16) { continue }
+
+        $stem = ''
+        try { $stem = Get-StemText $q $opts } catch { Write-Warning ("OCR 失败 #" + $q.N + " @line " + $_.InvocationInfo.ScriptLineNumber + ": " + $_.Exception.Message); $stem = '' }
+        $type = Get-TypeFromText $stem
+        if (-not $type) {
+            if ($opts.Count -eq 2) { $type = 'judge' }
+            elseif ($opts.Count -and $opts[0].kind -eq 'check') { $type = 'multi' }
+            elseif ($opts.Count) { $type = 'single' }
+        }
+        $result += [pscustomobject]@{
+            n       = $q.N
+            type    = $type
+            stem    = $stem
+            y       = $q.Y
+            h       = $q.H
+            options = @($opts | ForEach-Object { [pscustomobject]@{ letter = $_.letter; text = $_.text; selected = $_.selected; y = $_.Y; h = $_.H } })
+        }
+    }
+    return $result
+}
+
+function Parse-Letters([string]$s) {
+    $out = @()
+    foreach ($ch in ([string]$s).ToUpper().ToCharArray()) {
+        if ($ch -match '^[A-H]$') { $out += [string]$ch }
+    }
+    return $out
+}
+
+function Do-Click {
+    $qs = Get-Questions
+    $q = $qs | Where-Object { $_.N -eq $N } | Select-Object -First 1
+    if (-not $q) { throw "找不到第 $N 题" }
+    $opts = Get-Options $q.El
+    $want = Parse-Letters $Letters
+    $done = @()
+    foreach ($o in $opts) {
+        $shouldBe = $want -contains $o.letter
+        if ($DryRun) {
+            if ($shouldBe -ne $o.selected) { $done += "$($o.letter):$(if ($shouldBe) { 'on' } else { 'off' })-dry" }
+            continue
+        }
+        if ($shouldBe -eq $o.selected) { continue }
+        $how = Set-Selected $o.El $shouldBe
+        if ($how -ne 'already') { $done += "$($o.letter):$how" }
+    }
+    return ($done -join ' ')
+}
+
+function Reset-Shot {
+    if ($script:Bmp) { $script:Bmp.Dispose(); $script:Bmp = $null }
+    $script:Origin = $null
+}
+
+function JumpTo([int]$n) {
+    foreach ($e in (Get-Flat)) {
+        if ($e.Current.ControlType.ProgrammaticName -eq 'ControlType.ListItem' -and $e.Current.Name -eq $n.ToString()) {
+            [void](Invoke-Element $e)
+            Start-Sleep -Milliseconds 800
+            Reset-Shot   # 滚动了，之前那张截图作废，否则题干会张冠李戴
+            return $true
+        }
+    }
+    return $false
+}
+
+function Do-Goto {
+    if (-not (JumpTo $N)) { throw "找不到题号 $N" }
+    return "jumped to $N"
+}
+
+function Get-Scroller {
+    # 取"视口占比最小"的可滚动容器 = 内容最长的那个
+    $best = $null; $bestView = 101.0
+    foreach ($e in (Get-Flat)) {
+        $p = $null
+        if (-not $e.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$p)) { continue }
+        try {
+            if (-not $p.Current.VerticallyScrollable) { continue }
+            $v = $p.Current.VerticalViewSize
+            if ($v -gt 0.5 -and $v -lt $bestView) { $best = $p; $bestView = $v }
+        } catch { }
+    }
+    return $best
+}
+
+# 单向下滚 + 覆盖率证明：不跳来跳去，也不用猜什么时候该停
+function Do-Pass([int]$from, [int]$to) {
+    $sc = Get-Scroller
+    if (-not $sc) { throw '找不到可滚动的题目容器' }
+    try { $sc.SetScrollPercent(-1, 0) } catch { }
+    Start-Sleep -Milliseconds 800
+    Reset-Shot
+
+    $seen = @{}
+    $rounds = 0
+    $step = [Math]::Max(1.0, [Math]::Min(30.0, $sc.Current.VerticalViewSize * 0.62))
+    $lastPct = -1.0
+
+    while ($rounds -lt 120) {
+        $rounds++
+        $r = Do-Scan
+        foreach ($q in $r) {
+            if ($q.n -ge $from -and $q.n -le $to -and -not $seen.ContainsKey([int]$q.n)) { $seen[[int]$q.n] = $q }
+        }
+        $pct = $sc.Current.VerticalScrollPercent
+        if ($pct -ge 99.5) { break }
+        if ($pct -le $lastPct + 0.01 -and $rounds -gt 1) { break }  # 滚不动了
+        $lastPct = $pct
+        $target = [Math]::Min(100.0, $pct + $step)
+        try { $sc.SetScrollPercent(-1, $target) } catch { break }
+        Start-Sleep -Milliseconds 650
+        Reset-Shot
+    }
+
+    # 覆盖率兜底：逐个补扫漏掉的题
+    $missing = @()
+    for ($i = $from; $i -le $to; $i++) { if (-not $seen.ContainsKey($i)) { $missing += $i } }
+    foreach ($i in $missing) {
+        if (-not (JumpTo $i)) { continue }
+        $r = Do-Scan
+        foreach ($q in $r) {
+            if ([int]$q.n -eq $i -and -not $seen.ContainsKey($i)) { $seen[$i] = $q }
+        }
+    }
+
+    $out = @()
+    foreach ($k in ($seen.Keys | Sort-Object)) { $out += $seen[$k] }
+    $stillMissing = @()
+    for ($i = $from; $i -le $to; $i++) { if (-not $seen.ContainsKey($i)) { $stillMissing += $i } }
+    return [pscustomobject]@{ items = $out; rounds = $rounds; recovered = $missing.Count; missing = $stillMissing }
+}
+
+# 滚动扫全页：跳题 -> 扫描 -> 取视野内最大题号继续
+function Do-Sweep([int]$from, [int]$to) {
+    $all = @{}
+    $n = $from
+    $guard = 0
+    while ($n -le $to -and $guard -lt 400) {
+        $guard++
+        if (-not (JumpTo $n)) { break }
+        $r = Do-Scan
+        if (-not $r.Count) { $n++; continue }
+        foreach ($q in $r) {
+            if (-not $all.ContainsKey([int]$q.n)) { $all[[int]$q.n] = $q }
+        }
+        $maxN = [int](($r | Measure-Object -Property n -Maximum).Maximum)
+        if ($maxN -le $n -and $r.Count) { $maxN = $n }
+        $n = $maxN + 1
+    }
+    # 补漏：逐个跳过去单独扫
+    for ($i = $from; $i -le $to; $i++) {
+        if ($all.ContainsKey($i)) { continue }
+        if (-not (JumpTo $i)) { continue }
+        $r = Do-Scan
+        foreach ($q in $r) {
+            if ([int]$q.n -eq $i -and -not $all.ContainsKey($i)) { $all[$i] = $q }
+        }
+    }
+    $out = @()
+    foreach ($k in ($all.Keys | Sort-Object)) { $out += $all[$k] }
+    return $out
+}
+
+# 按计划点选：plan = [{ n, letters }]
+function Do-Apply([string]$PlanPath) {
+    if (-not (Test-Path $PlanPath)) { throw "计划文件不存在: $PlanPath" }
+    $plan = [System.IO.File]::ReadAllText((Resolve-Path $PlanPath).Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    $ok = 0; $skip = 0; $fail = @()
+    $lastJump = -100
+    foreach ($p in $plan) {
+        $n = [int]$p.n
+        $letters = ($p.letters -join '')
+        if (-not $letters) { $skip++; continue }
+        if ($n - $lastJump -gt 3 -or $n -lt $lastJump) {
+            if (-not (JumpTo $n)) { $fail += "#$n 跳转失败"; continue }
+            $lastJump = $n
+        }
+        try {
+            $qs = Get-Questions
+            $q = $qs | Where-Object { $_.N -eq $n } | Select-Object -First 1
+            if (-not $q) { $fail += "#$n 找不到题目"; continue }
+            $opts = Get-Options $q.El
+            $want = Parse-Letters $letters
+            $touched = 0
+            foreach ($o in $opts) {
+                $shouldBe = $want -contains $o.letter
+                if ($shouldBe -eq $o.selected) { continue }
+                $how = Set-Selected $o.El $shouldBe
+                if ($how -ne 'already') { $touched++ }
+            }
+            # 回读校验（无障碍状态是异步更新的，必须等一下）
+            Start-Sleep -Milliseconds 260
+            $after = Get-Options $q.El
+            $got = @($after | Where-Object { $_.selected } | ForEach-Object { $_.letter })
+            $gotSorted = ($got | Sort-Object) -join ''
+            $wantSorted = ($want | Sort-Object) -join ''
+            if ($gotSorted -eq $wantSorted) { $ok++; Write-Host "#$n ok $letters" }
+            else { $fail += "#$n 回读不符 期望:$wantSorted 实际:$gotSorted" }
+        }
+        catch { $fail += "#$n " + $_.Exception.Message }
+        Start-Sleep -Milliseconds 120
+    }
+    Write-Host ""
+    Write-Host "已答 $ok 题，跳过 $skip 题，失败 $($fail.Count) 题"
+    foreach ($f in $fail) { Write-Host "  ! $f" }
+}
+
+function Do-Answer {
+    $scan = Do-Scan
+    if (-not $scan.Count) { return '视野内没有可处理的题' }
+
+    if (-not (Test-Path $Bank)) { throw "题库文件不存在: $Bank" }
+    $rawText = [System.IO.File]::ReadAllText((Resolve-Path $Bank).Path, [System.Text.Encoding]::UTF8)
+    $raw = $rawText | ConvertFrom-Json
+    $items = if ($raw.items) { $raw.items } else { $raw }
+
+    $dir = Join-Path (Get-Location) 'shots'
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
+    $tmpIn = Join-Path $dir '_match_in.json'
+    $tmpOut = Join-Path $dir '_match_out.json'
+    $payload = @{ items = @($items); questions = @($scan) } | ConvertTo-Json -Depth 8
+    [System.IO.File]::WriteAllText($tmpIn, $payload, (New-Object System.Text.UTF8Encoding $false))
+
+    & node 'tools\match-run.mjs' $tmpIn $tmpOut | Out-Host
+    if (-not (Test-Path $tmpOut)) { throw '匹配脚本没有产出结果' }
+    $res = ([System.IO.File]::ReadAllText($tmpOut, [System.Text.Encoding]::UTF8) | ConvertFrom-Json).results
+
+    $report = @()
+    foreach ($r in $res) {
+        $picked = if ($r.clicks.Count) { $r.clicks -join '' } else { '-' }
+        $line = "#$($r.n) [$($r.status) $($r.score)] -> $picked  $($r.note)"
+        Write-Host $line
+        $report += $line
+        if ($r.status -eq 'hit' -and $r.clicks.Count) {
+            if ($DryRun) {
+                Write-Host "   (dry-run) 本应点第 $($r.n) 题的 $picked"
+            } else {
+                $done = Do-Click -N $r.n -Letters ($r.clicks -join '')
+                Write-Host "   点击: $done"
+                Start-Sleep -Milliseconds 250
+            }
+        }
+    }
+    return ($report -join "`n")
+}
+
+# ---------------- 入口 ----------------
+
+switch ($Action) {
+    'scan' {
+        $r = Do-Scan
+        if ($OutJson) {
+            $json = $r | ConvertTo-Json -Depth 6
+            [System.IO.File]::WriteAllText((Join-Path (Get-Location) $OutJson), $json, (New-Object System.Text.UTF8Encoding $false))
+        }
+        $i = 0
+        foreach ($q in $r) {
+            $i++
+            $opts = ($q.options | ForEach-Object { "$($_.letter) $($_.text)" }) -join ' | '
+            Write-Host ("[{0}] #{1} {2} :: {3}" -f $i, $q.n, $q.type, $q.stem)
+            Write-Host ("     " + $opts)
+        }
+        Write-Host "`n共 $($r.Count) 题在视野内 -> $OutJson"
+    }
+    'click' {
+        Write-Host (Do-Click)
+    }
+    'goto' {
+        Write-Host (Do-Goto)
+    }
+    'dump' {
+        $qs = Get-Questions
+        Write-Host "questions: $($qs.Count)"
+    }
+    'answer' {
+        [void](Do-Answer)
+    }
+    'pass' {
+        $p = Do-Pass $From $To
+        $json = $p.items | ConvertTo-Json -Depth 6
+        [System.IO.File]::WriteAllText((Join-Path (Get-Location) $OutJson), $json, (New-Object System.Text.UTF8Encoding $false))
+        Write-Host "单向下滚 $($p.rounds) 屏，收齐 $($p.items.Count) 题（$From-$To），补扫 $($p.recovered) 题"
+        if ($p.missing.Count) { Write-Host "仍然缺: $($p.missing -join ',')" } else { Write-Host "覆盖率: 100% -> $OutJson" }
+    }
+    'sweep' {
+        $r = Do-Sweep $From $To
+        $json = $r | ConvertTo-Json -Depth 6
+        [System.IO.File]::WriteAllText((Join-Path (Get-Location) $OutJson), $json, (New-Object System.Text.UTF8Encoding $false))
+        $missing = @()
+        for ($i = $From; $i -le $To; $i++) { if (-not ($r | Where-Object { $_.n -eq $i })) { $missing += $i } }
+        Write-Host "扫到 $($r.Count) 题（$From-$To）-> $OutJson"
+        if ($missing.Count) { Write-Host "缺: $($missing -join ',')" }
+    }
+    'apply' {
+        Do-Apply $Plan
+    }
+}

@@ -1,0 +1,81 @@
+/**
+ * 插件冒烟测试：node test/smoke.mjs
+ *   1) 模块能加载、四个工具都注册上
+ *   2) 题库匹配桥在真实题目上给出正确选项
+ *   3) 设 XXT_INTEGRATION=1 时，真的调用引擎拿一次页面状态（会开 powershell）
+ */
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const url = (rel) => pathToFileURL(path.join(HERE, '..', rel)).href
+
+let pass = 0
+const ok = (name, cond, extra) => {
+  if (cond) { pass++; console.log('  ✓ ' + name) }
+  else { console.error('  ✗ ' + name + (extra ? ' — ' + extra : '')); process.exitCode = 1 }
+}
+
+console.log('\n[1] 模块与工具注册')
+const mod = await import(url('lib/index.js'))
+ok('导出 name', mod.name === 'auto-answer')
+ok('导出 apply', typeof mod.apply === 'function')
+
+const tools = {}
+mod.apply({
+  logger: () => ({ info() { }, warn() { }, error() { } }),
+  tools: { register(def) { tools[def.name] = def; return () => { } } }
+})
+for (const name of ['xxt_status', 'xxt_scan', 'xxt_run', 'xxt_apply']) {
+  ok('注册 ' + name, !!tools[name] && typeof tools[name].execute === 'function')
+}
+ok('xxt_scan 有 from/to/full 参数', !!tools.xxt_scan.parameters.properties.from && !!tools.xxt_scan.parameters.properties.full)
+ok('xxt_apply 要求 answers', JSON.stringify(tools.xxt_apply.parameters.required) === '["answers"]')
+
+console.log('\n[2] 匹配桥')
+const { buildIndex, matchQuestion } = await import(url('lib/match.js'))
+const items = [
+  { type: 'single', stem: '1921年中国共产党成立后，（　）成为中国共产党人的重大时代课题。', answer: 'C' },
+  { type: 'multi', stem: '以下属于面向对象三大基本特性的有', answer: 'ABD' },
+  { type: 'judge', stem: 'HTTP 协议是无状态协议', answer: '对' },
+  { type: 'fill', stem: 'TCP 建立连接需要__次握手', answer: '3' }
+]
+const { index, count } = buildIndex(items)
+ok('索引条数', count === 4)
+
+const single = matchQuestion({
+  n: 2,
+  type: 'single',
+  stem: '2（单选题）1921年中国共产党诞生后）成为中国共产党人的重大时代课题。',
+  options: [
+    { letter: 'A', text: '领导工人运动' },
+    { letter: 'B', text: '遵循马克思列宁主义' },
+    { letter: 'C', text: '“马克思主义中国化时代化”' },
+    { letter: 'D', text: '领导中国革命' }
+  ]
+}, index, { threshold: 0.86, ambiguousFloor: 0.7 })
+ok('单选命中', single.status === 'hit', single.status + ' ' + single.score)
+ok('单选映射到 C', JSON.stringify(single.letters) === '["C"]', JSON.stringify(single.letters))
+
+const multi = matchQuestion({
+  n: 38, type: 'multi', stem: '以下属于面向对象三大基本特性的有',
+  options: [{ letter: 'A', text: '封装' }, { letter: 'B', text: '继承' }, { letter: 'C', text: '重载' }, { letter: 'D', text: '多态' }]
+}, index, { threshold: 0.86, ambiguousFloor: 0.7 })
+ok('多选映射 ABD', JSON.stringify(multi.letters) === '["A","B","D"]', JSON.stringify(multi.letters))
+
+const judge = matchQuestion({ n: 76, type: 'judge', stem: 'HTTP 协议是无状态协议', options: [{ letter: 'A', text: '对' }, { letter: 'B', text: '错' }] }, index, { threshold: 0.86, ambiguousFloor: 0.7 })
+ok('判断映射到"对"', JSON.stringify(judge.letters) === '["A"]', JSON.stringify(judge.letters))
+
+const miss = matchQuestion({ n: 99, type: 'single', stem: '这是一道题库里绝对没有的题，内容完全不同', options: [{ letter: 'A', text: 'x' }] }, index, { threshold: 0.86, ambiguousFloor: 0.7 })
+ok('无关题不误命中', miss.status !== 'hit', miss.status)
+
+if (process.env.XXT_INTEGRATION === '1') {
+  console.log('\n[3] 集成：真的问一次引擎')
+  const out = await tools.xxt_status.execute({})
+  console.log(out.split('\n').map((l) => '    ' + l).join('\n'))
+  ok('状态里有题库条数', /题库：/.test(out))
+}
+
+console.log(`\n通过 ${pass} 项`)
