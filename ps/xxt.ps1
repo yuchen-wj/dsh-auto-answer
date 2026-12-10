@@ -9,6 +9,8 @@
   [string]$Bank = 'extension\data\sample-bank.json',
   [string]$Plan = '',
   [switch]$DryRun,
+  [switch]$AllowAnyWindow,
+  [switch]$KeepShot,
   [string]$OutJson = 'shots\scan.json',
   [string]$Shot = 'shots\xxt-live.png'
 )
@@ -177,7 +179,9 @@ function Find-TargetWindow {
         try { $root = [System.Windows.Automation.AutomationElement]::FromHandle($h) } catch { continue }
         if (-not $root) { continue }
         $opts = Count-Options $root
-        if ($opts -lt 4) { continue }                  # 没有一组选项，肯定不是答题页
+        # 门槛：至少 8 个选项控件才算"像答题页"；不像的话绝不点，防止误操作别的软件
+        $minOpts = if ($AllowAnyWindow) { 4 } else { 8 }
+        if ($opts -lt $minOpts) { continue }
         $bonus = if ($proc -match 'cxstudy|xuexi|chaoxing') { 20 } else { 0 }
         $score = $opts + $bonus
         if ($score -gt $bestScore) {
@@ -910,5 +914,13 @@ switch ($Action) {
     }
     'probe' {
         Do-Probe
+    }
+}
+
+# 默认不留截图：窗口里可能是别的内容，截图落盘就是隐私残留。要留证据再加 -KeepShot
+if (-not $KeepShot) {
+    $dir = Join-Path (Get-Location) 'shots'
+    if (Test-Path $dir) {
+        Get-ChildItem (Join-Path $dir '*.png') -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     }
 }

@@ -124,6 +124,10 @@ powershell -File ps/xxt.ps1 -Action tree    -OutJson tree.json   # 页面结构�
 - **改版即失效**：结构兜底只看「容器里有几个单选/复选框」，客户端换渲染方式（选项不再是 Radio/CheckBox）就认不出。
 - **不提交、不读批改**：交卷和错题详情都是人的事。
 
+## 安全
+
+它用你的桌面权限、在你面前点控件。误点风险、截图残留、可读到的窗口内容都写在 [SECURITY.md](SECURITY.md) 里，别跳过。
+
 ## 开发
 
 ```powershell
