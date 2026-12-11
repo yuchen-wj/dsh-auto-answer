@@ -1,8 +1,10 @@
 ﻿param(
-  [ValidateSet('scan', 'click', 'goto', 'answer', 'dump', 'sweep', 'pass', 'apply', 'verify', 'fix', 'probe', 'tree', 'windows', 'redo', 'clean')]
+  [ValidateSet('scan', 'click', 'goto', 'answer', 'dump', 'sweep', 'pass', 'apply', 'verify', 'fix', 'probe', 'tree', 'windows', 'redo', 'clean', 'ocr', 'ocrpass', 'clickat', 'clicks')]
   [string]$Action = 'scan',
   [int]$Hwnd = 0,
   [int]$N = 0,
+  [int]$X = 0,
+  [int]$Y = 0,
   [int]$From = 1,
   [int]$To = 95,
   [string]$Letters = '',
@@ -134,6 +136,8 @@ public class X {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, IntPtr extra);
   public struct RECT { public int Left, Top, Right, Bottom; }
@@ -145,6 +149,8 @@ public class X {
     System.Threading.Thread.Sleep(60);
     mouse_event(0x0004, 0, 0, 0, IntPtr.Zero);
   }
+  public static IntPtr Foreground() { try { return GetForegroundWindow(); } catch { return IntPtr.Zero; } }
+  public static void Wheel(int delta) { mouse_event(0x0800, 0, 0, (uint)delta, IntPtr.Zero); }
   public static List<IntPtr> All() { var l = new List<IntPtr>(); _keep = delegate(IntPtr h, IntPtr i) { l.Add(h); return true; }; EnumWindows(_keep, IntPtr.Zero); return l; }
   public static List<IntPtr> Children(IntPtr parent) { var l = new List<IntPtr>(); _keep = delegate(IntPtr h, IntPtr i) { l.Add(h); return true; }; EnumChildWindows(parent, _keep, IntPtr.Zero); return l; }
   public static string Cls(IntPtr h) { var s = new StringBuilder(256); GetClassNameW(h, s, 256); return s.ToString(); }
@@ -547,8 +553,7 @@ function Get-Shot {
 }
 
 # 放大 N 倍后 OCR 一块区域
-function Ocr-Region($bmp, [int]$cropX, [int]$cropY, [int]$w, [int]$h, [int]$scale) {
-    $rect = New-Object System.Drawing.Rectangle $cropX, $cropY, $w, $h
+function Ocr-Region($bmp, [int]$cropX, [int]$cropY, [int]$w, [int]$h, [int]$scale) {    $rect = New-Object System.Drawing.Rectangle $cropX, $cropY, $w, $h
     $small = $bmp.Clone($rect, $bmp.PixelFormat)
     $big = New-Object System.Drawing.Bitmap ($w * $scale), ($h * $scale)
     $g = [System.Drawing.Graphics]::FromImage($big)
@@ -561,6 +566,194 @@ function Ocr-Region($bmp, [int]$cropX, [int]$cropY, [int]$w, [int]$h, [int]$scal
 }
 
 # 题干明显没识别干净：太短、或者停在左括号上（说明题干被裁掉了一半）
+# ---------------- 图像模式（浏览器网页层不暴露无障碍时用） ----------------
+
+# 整张图 OCR，带每行位置。坐标是「窗口内位图坐标」，加窗口左上角就是屏幕坐标。
+function Ocr-Layout([System.Drawing.Bitmap]$bmp) {
+    $ms = New-Object System.IO.MemoryStream
+    $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bytes = $ms.ToArray(); $ms.Dispose()
+    $ras = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+    $dw = New-Object Windows.Storage.Streams.DataWriter($ras.GetOutputStreamAt(0))
+    $dw.WriteBytes($bytes)
+    [void](Await ($dw.StoreAsync()) ([uint32]))
+    [void]$dw.DetachStream()
+    $ras.Seek(0)
+    $dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $sb = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $res = Await ((Get-OcrEngine).RecognizeAsync($sb)) ([Windows.Media.Ocr.OcrResult])
+
+    $out = @()
+    foreach ($line in $res.Lines) {
+        $ws = @($line.Words)
+        if ($ws.Count -eq 0) { continue }
+        $rects = @($ws | ForEach-Object { $_.BoundingRect })
+        $x1 = ($rects | ForEach-Object { [double]$_.X } | Measure-Object -Minimum).Minimum
+        $y1 = ($rects | ForEach-Object { [double]$_.Y } | Measure-Object -Minimum).Minimum
+        $x2 = ($rects | ForEach-Object { [double]($_.X + $_.Width) } | Measure-Object -Maximum).Maximum
+        $y2 = ($rects | ForEach-Object { [double]($_.Y + $_.Height) } | Measure-Object -Maximum).Maximum
+        $t = [string]$line.Text
+        $cjk = '[\u4e00-\u9fa5\u3000-\u303f\uff00-\uffef]'
+        $t = [regex]::Replace($t, "(?<=$cjk)\s+(?=$cjk)", '')
+        $out += [pscustomobject]@{
+            t = $t.Trim()
+            x = [int]$x1; y = [int]$y1
+            w = [int]($x2 - $x1); h = [int]($y2 - $y1)
+        }
+    }
+    return @($out | Sort-Object y, x)
+}
+
+# 图像模式的目标窗口：显式 -Hwnd > 前台浏览器 > 最大的浏览器窗口 > 前台任意窗口
+function Get-ProcName([IntPtr]$h) {
+    try { return (Get-Process -Id ([X]::Pid($h)) -ErrorAction Stop).ProcessName } catch { return '' }
+}
+
+function Get-ScreenWindow {
+    if ($Hwnd -ne 0) { return [IntPtr]$Hwnd }
+    $isBrowser = { param($p) $p -match '^(msedge|chrome|brave|firefox|360se|qqbrowser|sogou)' }
+    $fg = [X]::Foreground()
+    if ($fg -ne [IntPtr]::Zero) {
+        $r = [X]::Rect($fg)
+        $proc = Get-ProcName $fg
+        if ((& $isBrowser $proc) -and ($r.Right - $r.Left) -ge 600 -and ($r.Bottom - $r.Top) -ge 400) { return $fg }
+    }
+    $best = [IntPtr]::Zero; $bestArea = 0
+    foreach ($h in [X]::All()) {
+        if (-not [X]::IsWindowVisible($h)) { continue }
+        if (-not (& $isBrowser (Get-ProcName $h))) { continue }
+        $r = [X]::Rect($h)
+        $a = ($r.Right - $r.Left) * ($r.Bottom - $r.Top)
+        if ($a -gt $bestArea) { $best = $h; $bestArea = $a }
+    }
+    if ($best -ne [IntPtr]::Zero) { return $best }
+    if ($fg -ne [IntPtr]::Zero) { return $fg }
+    throw '图像模式找不到目标窗口：把答题页切到前台再试'
+}
+
+# 截窗口 + 整页 OCR，输出 { win, lines } 到 JSON；-KeepShot 时保留 PNG
+function Do-Ocr([string]$out) {
+    $h = Get-ScreenWindow
+    $r = [X]::Rect($h)
+    $w = $r.Right - $r.Left; $ht = $r.Bottom - $r.Top
+    if ($w -le 0 -or $ht -le 0) { throw '目标窗口尺寸为 0，可能最小化了' }
+    $png = Resolve-Out 'shots\web.png'
+    $dir = Split-Path -Parent $png
+    if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
+    [void][X]::Grab($h, $png)
+    $bmp = [System.Drawing.Bitmap]::FromFile($png)
+    try {
+        $lines = @(Ocr-Layout $bmp)
+        $obj = [pscustomobject]@{
+            win   = [pscustomobject]@{ x = $r.Left; y = $r.Top; w = $w; h = $ht }
+            size  = [pscustomobject]@{ w = $bmp.Width; h = $bmp.Height }
+            title = [X]::Title($h)
+            lines = $lines
+        }
+        $path = Resolve-Out $out
+        [System.IO.File]::WriteAllText($path, ($obj | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding $false))
+        Write-Host ("ocr: {0} 行 -> {1}（窗口 {2}x{3} @{4},{5}）" -f $lines.Count, $path, $w, $ht, $r.Left, $r.Top)
+    } finally {
+        $bmp.Dispose()
+        if (-not $KeepShot) { Remove-Item $png -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# 按屏幕坐标点一下。只允许点在目标窗口内，防误点。
+function Do-ClickAt([int]$px, [int]$py) {    $h = Get-ScreenWindow
+    $r = [X]::Rect($h)
+    if ($px -lt $r.Left -or $px -gt $r.Right -or $py -lt $r.Top -or $py -gt $r.Bottom) {
+        throw ("坐标 ($px,$py) 不在目标窗口内（窗口 $($r.Left),$($r.Top) - $($r.Right),$($r.Bottom)），拒绝点击")
+    }
+    if ($DryRun) { Write-Host ("dry: 本应点击 $px,$py"); return }
+    [void][X]::SetForegroundWindow($h)
+    Start-Sleep -Milliseconds 150
+    [X]::Click($px, $py)
+    Start-Sleep -Milliseconds 250
+    Write-Host ("已点击 $px,$py")
+}
+
+# 滚一屏（鼠标滚轮），坐标落在窗口内容区中间
+function Do-Wheel([IntPtr]$h, [int]$delta, [int]$px, [int]$py) {
+    [void][X]::SetForegroundWindow($h)
+    Start-Sleep -Milliseconds 90
+    [void][X]::SetCursorPos($px, $py)
+    Start-Sleep -Milliseconds 80
+    [X]::Wheel($delta)
+    Start-Sleep -Milliseconds 450
+}
+
+# 整页图像 OCR：一屏一屏往下滚，每屏的文本+坐标都记下来
+function Do-OcrPass([string]$out, [int]$maxScreens, [int]$wheel) {
+    $h = Get-ScreenWindow
+    $r = [X]::Rect($h)
+    $w = $r.Right - $r.Left; $ht = $r.Bottom - $r.Top
+    if ($w -le 0 -or $ht -le 0) { throw '目标窗口尺寸为 0，可能最小化了' }
+    if ($maxScreens -le 0) { $maxScreens = 10 }
+    if ($wheel -eq 0) { $wheel = -360 }
+    $cx = [int](($r.Left + $r.Right) / 2)
+    $cy = [int](($r.Top + $r.Bottom) / 2)
+    $screens = @()
+    $lastKey = ''
+    $dir = Split-Path -Parent (Resolve-Out 'shots\x.png')
+    if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
+
+    for ($i = 0; $i -lt $maxScreens; $i++) {
+        $png = Resolve-Out ('shots\web-{0}.png' -f $i)
+        [void][X]::Grab($h, $png)
+        $bmp = [System.Drawing.Bitmap]::FromFile($png)
+        $lines = @(Ocr-Layout $bmp)
+        $bmp.Dispose()
+        # 调试期先保留截图，便于人工核对页面（提交前会改回按 -KeepShot 清理）
+        if ($KeepShot) { Write-Host ("keep " + $png) }
+        $screens += [pscustomobject]@{ i = $i; lines = $lines }
+        $key = (($lines | Select-Object -First 4 | ForEach-Object { $_.t }) -join '|')
+        if ($i -gt 0 -and $key -eq $lastKey) { break }   # 滚不动了/到底了
+        $lastKey = $key
+        Do-Wheel $h $wheel $cx $cy
+    }
+
+    $obj = [pscustomobject]@{
+        win     = [pscustomobject]@{ x = $r.Left; y = $r.Top; w = $w; h = $ht }
+        title   = [X]::Title($h)
+        screens = $screens
+    }
+    $path = Resolve-Out $out
+    [System.IO.File]::WriteAllText($path, ($obj | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding $false))
+    $total = ($screens | ForEach-Object { $_.lines.Count } | Measure-Object -Sum).Sum
+    Write-Host ("ocr pass: {0} 屏 / {1} 行 -> {2}" -f $screens.Count, $total, $path)
+}
+
+# 按坐标清单批量点击。plan 文件：[{x,y}] 或 [[x,y], ...]，x/y 是屏幕绝对坐标
+function Do-ClickList([string]$path) {
+    $abs = Resolve-Out $path
+    if (-not (Test-Path $abs)) { throw "点击清单不存在: $abs" }
+    $raw = [System.IO.File]::ReadAllText($abs, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    $pts = @()
+    foreach ($it in @($raw)) {
+        if ($null -eq $it) { continue }
+        if ($it -is [array]) { $pts += [pscustomobject]@{ x = [int]$it[0]; y = [int]$it[1] } }
+        else { $pts += [pscustomobject]@{ x = [int]$it.x; y = [int]$it.y } }
+    }
+    if (-not $pts.Count) { Write-Host '点击清单是空的'; return }
+    $h = Get-ScreenWindow
+    $r = [X]::Rect($h)
+    [void][X]::SetForegroundWindow($h)
+    Start-Sleep -Milliseconds 150
+    $done = 0
+    foreach ($p in $pts) {
+        if ($p.x -lt $r.Left -or $p.x -gt $r.Right -or $p.y -lt $r.Top -or $p.y -gt $r.Bottom) {
+            Write-Host ("跳过 ($($p.x),$($p.y))：不在窗口内")
+            continue
+        }
+        if ($DryRun) { Write-Host ("dry: 点 $($p.x),$($p.y)"); continue }
+        [X]::Click($p.x, $p.y)
+        Start-Sleep -Milliseconds 260
+        $done++
+    }
+    if (-not $DryRun) { Write-Host ("已点击 $done 处") }
+}
+
 function Test-StemSuspect([string]$text) {
     $t = ([string]$text).Trim()
     if ($t.Length -lt 6) { return $true }
@@ -1024,7 +1217,11 @@ function Do-Probe {
             } catch { }
         }
     }
-    if (-not $script:Root) { throw ($notes -join ' ') }
+    if (-not $script:Root) {
+        # 拿不到无障碍树（典型：浏览器网页层不开）→ 整页图像识别，产出 ocr.json（多屏，带坐标）
+        try { Do-OcrPass 'ocr.json' 8 -360 } catch { $notes += ('图像模式也没成：' + $_.Exception.Message) }
+        throw ($notes -join ' ')
+    }
 
     $qs = Get-Questions
     $answered = 0
@@ -1285,6 +1482,18 @@ switch ($Action) {
     }
     'probe' {
         Do-Probe
+    }
+    'ocr' {
+        Do-Ocr $(if ($OutJson) { $OutJson } else { 'ocr.json' })
+    }
+    'ocrpass' {
+        Do-OcrPass $(if ($OutJson) { $OutJson } else { 'ocr.json' }) $N $From
+    }
+    'clickat' {
+        Do-ClickAt $X $Y
+    }
+    'clicks' {
+        Do-ClickList $Plan
     }
     'clean' {
         Clear-AllArtifacts
