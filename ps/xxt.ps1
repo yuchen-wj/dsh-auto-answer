@@ -167,6 +167,7 @@ function Count-Options($root) {
 function Find-TargetWindow {
     if ($Hwnd -ne 0) { return [IntPtr]$Hwnd }
     $best = [IntPtr]::Zero; $bestScore = -1; $bestNote = ''
+    $seen = @()   # 所有候选窗口的概况，失败时打出来，别让人猜
     foreach ($h in [X]::All()) {
         if (-not [X]::IsWindowVisible($h)) { continue }
         $r = [X]::Rect($h)
@@ -179,6 +180,7 @@ function Find-TargetWindow {
         try { $root = [System.Windows.Automation.AutomationElement]::FromHandle($h) } catch { continue }
         if (-not $root) { continue }
         $opts = Count-Options $root
+        if ($opts -gt 0) { $seen += ("{0} | {1} | {2} 个选项" -f $proc, $title, $opts) }
         # 门槛：至少 8 个选项控件才算"像答题页"；不像的话绝不点，防止误操作别的软件
         $minOpts = if ($AllowAnyWindow) { 4 } else { 8 }
         if ($opts -lt $minOpts) { continue }
@@ -190,7 +192,8 @@ function Find-TargetWindow {
         }
     }
     if ($best -eq [IntPtr]::Zero) {
-        throw '没找到带选项控件的窗口：把答题页切到前台（别最小化），确认这一页真的能看到题目'
+        $detail = if ($seen.Count) { "`n候选窗口：" + ($seen -join "`n  ") } else { "`n（一个带选项控件的窗口都没有，客户端可能最小化或停在非答题页）" }
+        throw ("没找到像答题页的窗口（门槛 $($minOpts) 个选项控件）：把答题页切到前台、别最小化。" + $detail)
     }
     Write-Host "target: $bestNote"
     return $best
@@ -722,7 +725,51 @@ function Do-Verify([string]$PlanPath, [switch]$Fix) {
 
 # 快速探状态：只看当前视野，数已有选择的题 -> 判断这页是不是已经作答过。
 # 输出一行 PROBE {json}，给上层判断"要不要整页重扫"。
+# 页面文本快照（只读）：批改结果页没有选项控件，看"正确答案/我的答案"只能靠文本
+function Do-Text([string]$out) {
+    $rows = @()
+    foreach ($e in (Get-Flat)) {
+        if ($rows.Count -ge 2000) { break }
+        try {
+            $c = $e.Current
+            if ([string]::IsNullOrWhiteSpace($c.Name)) { continue }
+            $r = $c.BoundingRectangle
+            $rows += [pscustomobject]@{
+                type = $c.ControlType.ProgrammaticName
+                name = $c.Name
+                x    = [int]$r.X
+                y    = [int]$r.Y
+                w    = [int]$r.Width
+                h    = [int]$r.Height
+            }
+        } catch { }
+    }
+    [System.IO.File]::WriteAllText((Join-Path (Get-Location) $out), ($rows | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding $false))
+}
+
 function Do-Probe {
+    $notes = @()
+    if (-not $script:Root) {
+        try { [void](Get-Root) } catch {
+            $notes += $_.Exception.Message
+            # 严格门槛没通过时，退回「只读」模式：按进程名挑窗口，只读文本，绝不点任何东西
+            $best = [IntPtr]::Zero; $bestArea = 0
+            foreach ($w in [X]::All()) {
+                if (-not [X]::IsWindowVisible($w)) { continue }
+                $r = [X]::Rect($w)
+                $a = ($r.Right - $r.Left) * ($r.Bottom - $r.Top)
+                if ($a -lt 120000) { continue }
+                $proc = try { (Get-Process -Id ([X]::Pid($w)) -ErrorAction Stop).ProcessName } catch { '' }
+                if ($proc -match 'cxstudy|xuexi|chaoxing' -and $a -gt $bestArea) { $best = $w; $bestArea = $a }
+            }
+            if ($best -ne [IntPtr]::Zero) {
+                $script:Root = [System.Windows.Automation.AutomationElement]::FromHandle($best)
+                $notes += '只读兜底：按进程名挑了窗口（不是答题页也能看文本，但不会点）'
+            }
+        }
+    }
+    if (-not $script:Root) { throw ($notes -join ' ') }
+
     $qs = Get-Questions
     $answered = 0
     foreach ($q in $qs) {
@@ -739,6 +786,8 @@ function Do-Probe {
             $firstSel = ($firstSel | Sort-Object) -join ''
         }
     }
+    # 顺带留一份页面文本快照：批改结果页没有选项控件，只能靠文本看「正确答案/我的答案」
+    try { Do-Text 'shots\text.json' } catch { }
     $obj = [pscustomobject]@{
         questions      = $qs.Count
         minN           = $minN
@@ -746,6 +795,7 @@ function Do-Probe {
         answeredInView = $answered
         firstN         = $minN
         firstSelected  = $firstSel
+        notes          = ($notes -join ' ')
     }
     Write-Host ("PROBE " + ($obj | ConvertTo-Json -Compress))
 }
