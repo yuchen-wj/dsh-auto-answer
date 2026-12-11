@@ -497,11 +497,36 @@ function Get-Shot {
     return $script:Bmp
 }
 
+# 放大 N 倍后 OCR 一块区域
+function Ocr-Region($bmp, [int]$cropX, [int]$cropY, [int]$w, [int]$h, [int]$scale) {
+    $rect = New-Object System.Drawing.Rectangle $cropX, $cropY, $w, $h
+    $small = $bmp.Clone($rect, $bmp.PixelFormat)
+    $big = New-Object System.Drawing.Bitmap ($w * $scale), ($h * $scale)
+    $g = [System.Drawing.Graphics]::FromImage($big)
+    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.DrawImage($small, 0, 0, $w * $scale, $h * $scale)
+    $g.Dispose(); $small.Dispose()
+    $text = Ocr-Bitmap $big
+    $big.Dispose()
+    return $text
+}
+
+# 题干明显没识别干净：太短、或者停在左括号上（说明题干被裁掉了一半）
+function Test-StemSuspect([string]$text) {
+    $t = ([string]$text).Trim()
+    if ($t.Length -lt 6) { return $true }
+    if ($t -match '[（(]\s*$') { return $true }
+    return $false
+}
+
 function Get-StemText($q, $options) {
     $bmp = Get-Shot
     $oy = $script:Origin.Y; $ox = $script:Origin.X
-    $top = $q.Y
+    # 上下各留 4px：题干末尾常是「（  ）」这种括号，卡着选项上沿裁会把括号切掉
+    $padY = 4
+    $top = $q.Y - $padY
     $bottom = if ($options.Count) { ($options | Measure-Object -Property Y -Minimum).Minimum } else { $q.Y + $q.H }
+    $bottom += $padY
     $h = $bottom - $top - 2
     if ($h -lt 24) { $h = 60 }
     $x = $q.X + 4
@@ -512,16 +537,16 @@ function Get-StemText($q, $options) {
     if ($cropX + $w -gt $bmp.Width) { $w = $bmp.Width - $cropX }
     if ($cropY + $h -gt $bmp.Height) { $h = $bmp.Height - $cropY }
     if ($w -le 0 -or $h -le 0) { return '' }
-    $rect = New-Object System.Drawing.Rectangle $cropX, $cropY, $w, $h
-    $small = $bmp.Clone($rect, $bmp.PixelFormat)
-    $scale = 2
-    $big = New-Object System.Drawing.Bitmap ($w * $scale), ($h * $scale)
-    $g = [System.Drawing.Graphics]::FromImage($big)
-    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-    $g.DrawImage($small, 0, 0, $w * $scale, $h * $scale)
-    $g.Dispose(); $small.Dispose()
-    $text = Ocr-Bitmap $big
-    $big.Dispose()
+
+    $text = Ocr-Region $bmp $cropX $cropY $w $h 2
+    # 疑似的（截断/过短）放大到 3 倍再认一次，取更好的那份
+    if (Test-StemSuspect $text) {
+        try {
+            $text2 = Ocr-Region $bmp $cropX $cropY $w $h 3
+            if ($text2.Length -gt $text.Length -and -not (Test-StemSuspect $text2)) { $text = $text2 }
+            elseif ($text2.Length -gt $text.Length * 1.3) { $text = $text2 }
+        } catch { }
+    }
     return $text
 }
 
