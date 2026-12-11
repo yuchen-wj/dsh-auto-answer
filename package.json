@@ -1,13 +1,13 @@
 {
-  "name": "quiz-autofill",
-  "version": "0.4.0",
+  "name": "dsh-auto-answer",
+  "version": "0.5.0",
   "private": false,
   "type": "module",
-  "description": "屏幕上任何答题页面的自动填充：Windows UI 自动化读题（不注入）、系统 OCR 认题干、按题号点选项、逐题回读。窗口与页面结构自适配，提供命令行、MCP 与 DSH 插件适配层，只填充不提交。",
-  "keywords": ["quiz", "automation", "uiautomation", "ocr", "windows", "mcp", "cordis", "plugin", "xuexitong", "chaoxing"],
+  "description": "DSH 的答题自动填充插件：Windows UI 自动化读题（不注入）、系统 OCR 认题干、按题号点选项、逐题回读。窗口与页面结构自适配，只填充不提交。",
+  "keywords": ["dsh", "dsh-plugin", "cordis", "quiz", "automation", "uiautomation", "ocr", "windows", "xuexitong", "chaoxing"],
   "license": "MIT",
   "main": "lib/index.js",
-  "bin": { "quiz-autofill": "bin/quiz.mjs", "quiz-autofill-mcp": "mcp/server.mjs" },
+  "bin": { "dsh-auto-answer": "bin/quiz.mjs", "quiz-autofill": "bin/quiz.mjs", "quiz-autofill-mcp": "mcp/server.mjs" },
   "exports": {
     ".": "./lib/index.js",
     "./core": "./lib/core.js",
@@ -15,7 +15,7 @@
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
-  "files": ["lib", "bin", "ps", "mcp", "mcp.json", "skills", ".codebuddy-plugin", "cordis.patch.yml", "README.md", "SECURITY.md"],
+  "files": ["lib", "bin", "ps", "mcp", "cordis.patch.yml", "README.md", "SECURITY.md"],
   "engines": { "node": ">=22", "os": "win32" },
   "scripts": {
     "test": "node test/smoke.mjs",

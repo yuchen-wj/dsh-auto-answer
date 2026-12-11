@@ -1,4 +1,4 @@
-# quiz-autofill（屏幕答题自动填充）
+# dsh-auto-answer（DSH 答题自动填充插件）
 
 **对屏幕上「已经打开的答题页面」自动填充答案。**
 读题 → 匹配本地题库（或由你/你的智能体给出答案）→ 点选项 → 逐题回读校验。
@@ -18,24 +18,22 @@
 | 选项点选 | UIA `SelectionItem.Select()` / `TogglePattern.Toggle()`，等价真人点击，不移动鼠标 |
 | 漏题检测 | 扫描时按纵向单向下滚并做覆盖率校验：缺的题逐个跳回去补扫；**连续缺 ≥2 题会报告「步长偏大」并给出建议步长** |
 | 提交/交卷 | 黑名单，任何情况下都不点 |
-| 宿主 | 见下面的「支持矩阵」——官方支持 DSH / koishi 系 + 命令行，其它宿主不承诺 |
+| 宿主 | 见下面的「支持矩阵」——这是 DSH 插件，官方支持 DSH / koishi 系 |
 
-## 支持矩阵（先看这张表，别装错）
+## 支持矩阵
 
 | 形态 | 支持程度 | 怎么用 |
 |---|---|---|
-| 引擎 + 核心库 + 命令行 | **官方支持**，任何宿主都能跑 | `node bin/quiz.mjs <命令>` |
 | cordis 插件（`quiz_*` 工具） | **官方支持**：DSH / koishi 系（`apply(ctx)` + `ctx.tools.register` 契约） | 见「用法 B」 |
-| MCP 连接器（9 个工具，`mcp/server.mjs`） | **通用出口，不承诺第三方宿主适配**：DSH 认，其它认 MCP 的宿主理论上也认，但没逐个验证 | 见「用法 C」 |
+| 引擎 + 核心库 + 命令行 | 官方支持，随便哪个终端 | `node bin/quiz.mjs <命令>` |
+| MCP 连接器（9 个工具，`mcp/server.mjs`） | 可选，DSH 也能认；不作为对外适配承诺 | 见「用法 C」 |
 
-两句话说清楚：
+说明：
 
-- **`lib/index.js` 那层是 cordis 专属的**。WorkBuddy 这类宿主根本不加载插件里的 JS
-  （它只认 Agent Plugins 1.0 标准的 `plugin.json` / `skills/` / `mcp.json` / `cli.json`），
-  所以对它们只能走 MCP 或命令行。
-- **WorkBuddy 实测未通过**：连接器能挂上、9 个工具也能被枚举，但引擎脚本放在
-  `E:\自应答` 这类被 PowerShell 判为「非本地」的目录下时，`RemoteSigned` 也照样拦（详见「已知边界」）。
-  装到 `C:\Users\<你>\` 下面就没这个问题——但这条路我们不再投入，出问题按「不支持」处理。
+- 项目定位是 **DSH 插件**。`lib/index.js` 用的是 cordis 契约，别的主力宿主（WorkBuddy 之类）
+  根本不加载插件里的 JS，所以不在这方面做适配。
+- 引擎（`ps/xxt.ps1`）和核心层（`lib/core.js`）本身与宿主无关，命令行随时可用；
+  这也是排障和批处理时的兜底。
 
 ---
 
@@ -74,14 +72,14 @@ node bin/quiz.mjs redo                                     # 点它
 **产物位置**：`-OutJson` / `-Shot` 这类相对路径一律落在数据目录的 `work/` 下，不跟你的当前目录走；
 输出里会打印解析后的绝对路径。想放到别处就直接给绝对路径。
 
-## 用法 B：插件（**仅** DSH / koishi 系 cordis 宿主）
+## 用法 B：插件（DSH / koishi 系 cordis 宿主）
 
-> 这一节只对吃 cordis 契约的宿主有效。WorkBuddy 等宿主请直接看用法 C（MCP）。
+> 这是本项目的主用法。其它宿主的插件体系（WorkBuddy 那类）不加载 cordis 插件，故不适用。
 
 ```powershell
-Copy-Item .\quiz-autofill "$env:USERPROFILE\.dsh\plugins\quiz-autofill" -Recurse
-# profile 的 dependencies 加： "quiz-autofill": "link:C:/Users/<你>/.dsh/plugins/quiz-autofill"
-# profile 的 dsh.profile.bundles 加： "quiz-autofill"
+Copy-Item .\dsh-auto-answer "$env:USERPROFILE\.dsh\plugins\dsh-auto-answer" -Recurse
+# profile 的 dependencies 加： "dsh-auto-answer": "link:C:/Users/<你>/.dsh/plugins/dsh-auto-answer"
+# profile 的 dsh.profile.bundles 加： "dsh-auto-answer"
 ```
 
 | 工具 | 作用 |
@@ -95,30 +93,24 @@ Copy-Item .\quiz-autofill "$env:USERPROFILE\.dsh\plugins\quiz-autofill" -Recurse
 | `quiz_fix` | 只改不一致的题 |
 | `quiz_redo` | 找「重做/再做一次」并点击（可 `dryRun` 只看候选） |
 
-## 用法 C：MCP 连接器（通用，推荐给非 cordis 宿主）
+## 用法 C：MCP 连接器（可选）
 
 `mcp/server.mjs` 是零依赖的 stdio MCP 服务，工具和上面那张表一一对应。
-**DSH 认这条**；其它认 MCP 的宿主理论上有机会，但没逐个验证，按「不承诺」对待。
+DSH 自己也认 MCP，所以想用统一入口时挂这个；不做对外宿主适配承诺。
 
-**DSH**：在全局 `mcp.json`（agent 目录，通常是 `~/.dsh/mcp.json`）里加一段，路径换成你的实际位置：
+在全局 `mcp.json`（agent 目录，通常是 `~/.dsh/mcp.json`）里加一段，路径换成你的实际位置：
 
 ```json
 {
   "mcpServers": {
-    "quiz-autofill": {
+    "dsh-auto-answer": {
       "type": "stdio",
       "command": "node",
-      "args": ["C:/Users/<你>/quiz-autofill/mcp/server.mjs"]
+      "args": ["C:/Users/<你>/.dsh/plugins/dsh-auto-answer/mcp/server.mjs"]
     }
   }
 }
 ```
-
-**WorkBuddy（未支持，仅记录踩过的坑）**：仓库里有合规的本地插件包
-（`.codebuddy-plugin/plugin.json` + `mcp.json` + `skills/`），装进 `workbuddy-plugins-local`
-并用 `register_plugin.py` 注册后，连接器能被识别、9 个工具也能枚举出来。
-但引擎能不能真的执行取决于脚本所在路径（见「已知边界」里的路径坑），
-这一路不再投入维护，当参考实现看待即可。
 
 手动验证连接是否正常（不经过宿主）：
 
@@ -256,6 +248,9 @@ $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一�
 - 0.4.0：加 `mcp/`（零依赖 stdio MCP 服务，9 个工具）与 WorkBuddy 插件包
   （`.codebuddy-plugin/plugin.json` + `mcp.json` + `skills/`）；
   子进程输出按 utf8→gbk 兜底解码，执行策略那类错误不再变乱码。
+- 0.5.0：改回 `dsh-auto-answer`，定位收敛为 **DSH 插件**；
+  删掉 WorkBuddy 打包（`.codebuddy-plugin/`、`skills/`、`mcp.json`、`ai.workbuddy/`），
+  只在 DSH / cordis 系 + 命令行上做维护。`mcp/` 留作可选的统一入口。
 
 ## 许可
 

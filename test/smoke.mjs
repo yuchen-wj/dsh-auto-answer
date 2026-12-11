@@ -21,7 +21,7 @@ const ok = (name, cond, extra) => {
 
 console.log('\n[1] 模块与工具注册')
 const mod = await import(url('lib/index.js'))
-ok('导出 name', mod.name === 'quiz-autofill')
+ok('导出 name', mod.name === 'dsh-auto-answer')
 ok('导出 apply', typeof mod.apply === 'function')
 
 const tools = {}
@@ -94,11 +94,9 @@ for (const tool of ['quiz_status', 'quiz_windows', 'quiz_scan', 'quiz_run', 'qui
 }
 ok('MCP 声明了 initialize', mcpSrc.includes("case 'initialize'"))
 ok('MCP 声明了 tools/call', mcpSrc.includes("case 'tools/call'"))
-const pluginManifest = JSON.parse(readFileSync(path.join(HERE, '..', '.codebuddy-plugin', 'plugin.json'), 'utf8'))
-ok('WorkBuddy 清单 name 与目录一致', pluginManifest.name === 'quiz-autofill')
-ok('WorkBuddy 清单有 display', !!pluginManifest.extensions['ai.workbuddy'].display.displayName.zh)
-const mcpJson = JSON.parse(readFileSync(path.join(HERE, '..', 'mcp.json'), 'utf8'))
-ok('mcp.json 声明了 quiz-autofill 服务', mcpJson.mcpServers['quiz-autofill'].type === 'stdio')
+const pkg = JSON.parse(readFileSync(path.join(HERE, '..', 'package.json'), 'utf8'))
+ok('包名是 dsh-auto-answer', pkg.name === 'dsh-auto-answer')
+ok('cordis 补丁指向 dsh-auto-answer', readFileSync(path.join(HERE, '..', 'cordis.patch.yml'), 'utf8').includes('dsh-auto-answer'))
 
 if (process.env.QUIZ_INTEGRATION === '1') {
   console.log('\n[5] 集成：真的问一次引擎')

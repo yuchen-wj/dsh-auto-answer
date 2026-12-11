@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * MCP 适配层（stdio JSON-RPC）—— 给不是 cordis 的宿主用：WorkBuddy、Claude Desktop、Cursor、DSH 的 mcp.json ……
+ * MCP 适配层（stdio JSON-RPC）—— 可选的统一入口。
  *
  * 为什么要有这一层：
- *   lib/index.js 用的是 cordis 契约（apply(ctx) + ctx.tools.register），只有 DSH / koishi 系认；
- *   WorkBuddy 那类宿主根本不加载插件里的 JS，它们只认 MCP 连接器。
- *   MCP 是两边的公共面，所以工具从这里出去。
+ *   主用法是 cordis 插件（lib/index.js，DSH / koishi 系）。
+ *   MCP 是另一种把同样能力交出去的方式：DSH 自己也认 MCP 连接器，
+ *   写集成时有现成的 stdio 服务可以直接挂，不用自己去起 powershell。
  *
  * 协议：JSON-RPC 2.0，一行一条消息，stdin 读、stdout 写。
  * 纪律：stdout 只能出现协议消息，日志一律走 stderr —— 混进一行普通文本就会把客户端搞崩。
@@ -23,7 +23,7 @@ const PKG = JSON.parse(readFileSync(path.join(HERE, '..', 'package.json'), 'utf8
 // 只有工具调用时才加载引擎相关模块：initialize / tools/list 不该去碰 powershell
 const core = await import(pathToFileURL(path.join(HERE, '..', 'lib', 'core.js')).href)
 
-const SERVER_INFO = { name: 'quiz-autofill', version: PKG.version }
+const SERVER_INFO = { name: 'dsh-auto-answer', version: PKG.version }
 const DEFAULT_PROTOCOL = '2024-11-05'
 
 const answersSchema = {
@@ -230,7 +230,7 @@ rl.on('line', (line) => {
     return
   }
   queue = queue.then(() => handle(message)).catch((error) => {
-    process.stderr.write('[quiz-autofill-mcp] handler error: ' + (error instanceof Error ? error.stack : String(error)) + '\n')
+    process.stderr.write('[dsh-auto-answer-mcp] handler error: ' + (error instanceof Error ? error.stack : String(error)) + '\n')
   })
 })
 
