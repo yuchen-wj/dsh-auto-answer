@@ -1,5 +1,5 @@
 ﻿param(
-  [ValidateSet('scan', 'click', 'goto', 'answer', 'dump', 'sweep', 'pass', 'apply', 'verify', 'fix', 'probe', 'tree', 'windows', 'redo')]
+  [ValidateSet('scan', 'click', 'goto', 'answer', 'dump', 'sweep', 'pass', 'apply', 'verify', 'fix', 'probe', 'tree', 'windows', 'redo', 'clean')]
   [string]$Action = 'scan',
   [int]$Hwnd = 0,
   [int]$N = 0,
@@ -11,6 +11,7 @@
   [switch]$DryRun,
   [switch]$AllowAnyWindow,
   [switch]$KeepShot,
+  [switch]$Keep,
   [string]$OutJson = 'shots\scan.json',
   [string]$Shot = 'shots\xxt-live.png'
 )
@@ -53,6 +54,28 @@ function Resolve-Repo([string]$p) {
     if ([string]::IsNullOrWhiteSpace($p)) { return '' }
     if ([System.IO.Path]::IsPathRooted($p)) { return $p }
     return (Join-Path (Split-Path -Parent $PSScriptRoot) $p)
+}
+
+# 上一轮的临时产物，开跑前清掉：这工具本来就是实时读当前屏幕，
+# 旧截图/旧文本留在磁盘上只会变成隐私残留。scan.json / plan.json 不动（本轮还要用）。
+function Clear-PreviousRun {
+    if ($Keep) { return }
+    $root = Get-OutRoot
+    foreach ($pat in @('shots\*.png', 'progress.txt', 'tree*.json', 'text.json', 'redo.txt', '_match_*.json')) {
+        Get-ChildItem (Join-Path $root $pat) -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# 彻底清空数据目录里的产物（题库 bank.json 保留）
+function Clear-AllArtifacts {
+    $root = Get-OutRoot
+    $n = 0
+    foreach ($item in (Get-ChildItem $root -Recurse -File -ErrorAction SilentlyContinue)) {
+        if ($item.Name -eq 'bank.json') { continue }
+        Remove-Item $item.FullName -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path $item.FullName)) { $n++ }
+    }
+    Write-Host "已清掉 $n 个产物文件（bank.json 保留）：$root"
 }
 
 # 长任务心跳：调用方看不到 stdout 的中间输出，但可以读 work/progress.txt 判断「还在动」还是「卡死」
@@ -1168,6 +1191,9 @@ function Do-Answer {
 
 # ---------------- 入口 ----------------
 
+# 实时工具，不留旧东西：开跑前先清上一轮的临时件（-Keep 可关闭这个行为）
+Clear-PreviousRun
+
 switch ($Action) {
     'scan' {
         $r = Do-Scan
@@ -1243,6 +1269,9 @@ switch ($Action) {
     }
     'probe' {
         Do-Probe
+    }
+    'clean' {
+        Clear-AllArtifacts
     }
 }
 
