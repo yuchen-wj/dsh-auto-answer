@@ -39,6 +39,7 @@
 
 ```powershell
 node bin/quiz.mjs status                                  # 选中了哪个窗口、多少题、是否已作答
+node bin/quiz.mjs windows                                 # 诊断：每个窗口暴露了多少元素/文档/选项
 node bin/quiz.mjs scan   --from 1 --to 999 --full          # 整页扫描（只读，约 0.9 秒/题）
 node bin/quiz.mjs run    --dry-run                         # 题库预演
 node bin/quiz.mjs run                                      # 题库真填
@@ -53,6 +54,9 @@ node bin/quiz.mjs redo                                     # 点它
 
 数据目录：`QUIZ_HOME` → 否则 `$DSH_HOME/auto-answer` → 否则 `~/.quiz-autofill`。
 
+**产物位置**：`-OutJson` / `-Shot` 这类相对路径一律落在数据目录的 `work/` 下，不跟你的当前目录走；
+输出里会打印解析后的绝对路径。想放到别处就直接给绝对路径。
+
 ## 用法 B：插件（DSH / koishi 系 cordis 宿主）
 
 ```powershell
@@ -64,6 +68,7 @@ Copy-Item .\quiz-autofill "$env:USERPROFILE\.dsh\plugins\quiz-autofill" -Recurse
 | 工具 | 作用 |
 |---|---|
 | `quiz_status` | 被选中的窗口 / 题数 / 是否已作答 / 题库条数（只读） |
+| `quiz_windows` | 诊断：每个可见窗口暴露了多少元素 / Document / 选项（只读，不动页面） |
 | `quiz_scan` | 整页扫描，返回题干+选项，并报告步长是否偏大（只读，慢） |
 | `quiz_run` | 题库自动作答；这页已作答则拒绝重扫（`force:true` 才重排） |
 | `quiz_apply` | 按给定答案整题点选 |
@@ -73,7 +78,7 @@ Copy-Item .\quiz-autofill "$env:USERPROFILE\.dsh\plugins\quiz-autofill" -Recurse
 
 ## 用法 C：接进别的智能体
 
-`lib/core.js` 导出普通 async 函数（`status / scan / run / redo / applyAnswers / verify / fix`）；
+`lib/core.js` 导出普通 async 函数（`status / windows / scan / run / redo / applyAnswers / verify / fix`）；
 `ps/xxt.ps1` 是纯 PowerShell 引擎，任何语言都能起子进程调：
 
 ```powershell
@@ -84,7 +89,11 @@ powershell -File ps/xxt.ps1 -Action fix    -Plan plan.json
 powershell -File ps/xxt.ps1 -Action probe                       # 一行 PROBE {json}
 powershell -File ps/xxt.ps1 -Action redo    [-DryRun]
 powershell -File ps/xxt.ps1 -Action tree    -OutJson tree.json   # 页面结构变了时用来核对选择器
+powershell -File ps/xxt.ps1 -Action windows                      # 诊断：窗口都暴露了什么
 ```
+
+> 宿主如果再套一层命令白名单（有的智能体会拦 `Add-Type`，而本引擎和 UIA 都要用它），
+> 就别在宿主里现场写 C# 探测窗口——直接用上面这些动作，引擎是独立子进程，不受那层限制。
 
 ---
 
@@ -124,6 +133,34 @@ powershell -File ps/xxt.ps1 -Action tree    -OutJson tree.json   # 页面结构�
 - **改版即失效**：结构兜底只看「容器里有几个单选/复选框」，客户端换渲染方式（选项不再是 Radio/CheckBox）就认不出。
 - **不提交、不读批改**：交卷和错题详情都是人的事。
 
+## Chromium 系的坑（Edge / Chrome / 新版学习通）
+
+Chromium 系应用的**渲染器无障碍树默认是关的**。这时候 UIA 只看得到浏览器外壳——
+标题栏按钮、工具栏、标签页，几十个元素，没有 `Document`，更没有 `RadioButton` / `CheckBox`。
+本工具靠「数选项控件」选窗口，于是一个都数不到，直接报「没找到像答题页的窗口」。
+
+这**不是**「窗口没在前台」，把窗口拉到前台也不会变。遇到时的判断顺序：
+
+```powershell
+node bin/quiz.mjs windows
+```
+
+输出里那几列就是答案：`元素 / 文档 / 选项` 全是 0、并且类名是 `Chrome_WidgetWin_1`、
+`RootView`、`ClientView` 的，就是外壳没带网页层。工具这时会点名告警，不会闷着报「没找到」。
+
+三条出路：
+
+1. **带参数重启浏览器**，让渲染器把无障碍树暴露出来：
+   ```powershell
+   & "$env:ProgramFiles(x86)\Microsoft\Edge\Application\msedge.exe" --force-renderer-accessibility
+   ```
+   代价是要先完全退出原来的浏览器，页内未提交的作答状态可能丢。
+2. **换回原生控件页面**（旧版学习通客户端、WinForms/原生控件窗口），选项是真的 `RadioButton`/`CheckBox`。
+3. **别硬碰**：Chromium 页面上本工具就只能到这里。想继续，得改用页面内的自动化方式（那是另一套东西，不在本仓库范围）。
+
+> 顺带一句：引擎会先查一遍、等 350ms 再查一遍（Chromium 的树是按需建的，第一次常是空的），
+> 还会试着对渲染器子窗口直接发 UIA 查询。都拿不到才判定为「无障碍没开」。
+
 ## 安全
 
 它用你的桌面权限、在你面前点控件。误点风险、截图残留、可读到的窗口内容都写在 [SECURITY.md](SECURITY.md) 里，别跳过。
@@ -147,7 +184,7 @@ node test/smoke.mjs                              # 模块加载 + 工具注册 +
 $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一次客户端
 ```
 
-引擎 `ps/xxt.ps1` 一个文件，动作：`scan` / `pass` / `sweep` / `apply` / `verify` / `fix` / `probe` / `redo` / `tree` / `click` / `goto` / `dump`。
+引擎 `ps/xxt.ps1` 一个文件，动作：`scan` / `pass` / `sweep` / `apply` / `verify` / `fix` / `probe` / `redo` / `tree` / `windows` / `click` / `goto` / `dump`。
 
 > 改 `ps/xxt.ps1` 必须存成 **UTF-8 with BOM**：Windows PowerShell 5.1 读无 BOM 的 UTF-8 会按 GBK 解析，中文全乱、直接语法报错。
 
@@ -156,6 +193,9 @@ $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一�
 - 0.1 `dsh-auto-answer`：只支持学习通客户端，窗口/结构写死。
 - 0.2 `xuexitong-auto-answer`：拆出与宿主无关的核心层，加命令行。
 - 0.3 `quiz-autofill`：窗口按内容选、页面结构兜底、步长自适应并给漏题分析、加 `redo`。
+- 0.3.1：产物路径不再跟调用方 cwd 走；`Await` 显式判超时（原来会无限期阻塞）；
+  加 `windows` 诊断；Chromium 外壳会被点名而不是伪装成「没找到窗口」；
+  查窗口查两遍并尝试渲染器子窗口。
 
 ## 许可
 
