@@ -1,1 +1,2 @@
 v0.5.4  9e244887c02193e47d335d0fc19a47097ea0d2c66904f0a4c48c90cd025e14aa  dsh-auto-answer-0.5.4.zip
+v0.5.5  8b74ece99a73bc11e57853df48c35ba8ed9079e9504bf49f0a9d7df5af7a9867  dsh-auto-answer-0.5.5.zip
