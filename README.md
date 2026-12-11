@@ -18,7 +18,19 @@
 | 选项点选 | UIA `SelectionItem.Select()` / `TogglePattern.Toggle()`，等价真人点击，不移动鼠标 |
 | 漏题检测 | 扫描时按纵向单向下滚并做覆盖率校验：缺的题逐个跳回去补扫；**连续缺 ≥2 题会报告「步长偏大」并给出建议步长** |
 | 提交/交卷 | 黑名单，任何情况下都不点 |
-| 宿主 | 核心无宿主依赖；DSH/koishi 系用 cordis 适配层，其它宿主（WorkBuddy、任意 agent、纯终端、CI）直接跑命令行 |
+| 宿主 | 见下面的「支持矩阵」——核心与命令行到哪都能跑，**插件形态分宿主** |
+
+## 支持矩阵（先看这张表，别装错）
+
+| 形态 | 谁认 | 怎么装 |
+|---|---|---|
+| 引擎 + 核心库 + 命令行 | **任何宿主**：WorkBuddy、任意 agent、终端、CI | 直接 `node bin/quiz.mjs <命令>` |
+| **MCP 连接器**（9 个工具） | **任何认 MCP 的宿主**：WorkBuddy、DSH、Claude Desktop、Cursor … | 见「用法 C」 |
+| cordis 插件（`quiz_*` 工具） | **只有 DSH / koishi 系**（`apply(ctx)` + `ctx.tools.register` 契约） | 见「用法 B」 |
+
+说清楚一件事：**`lib/index.js` 那层是 cordis 专属的**，WorkBuddy 这类宿主根本不加载插件里的 JS
+（它只认 Agent Plugins 1.0 标准的 `plugin.json` / `skills/` / `mcp.json` / `cli.json`）。
+想在 WorkBuddy 里拿到工具，走 MCP，不要指望 cordis 适配层。
 
 ---
 
@@ -57,7 +69,9 @@ node bin/quiz.mjs redo                                     # 点它
 **产物位置**：`-OutJson` / `-Shot` 这类相对路径一律落在数据目录的 `work/` 下，不跟你的当前目录走；
 输出里会打印解析后的绝对路径。想放到别处就直接给绝对路径。
 
-## 用法 B：插件（DSH / koishi 系 cordis 宿主）
+## 用法 B：插件（**仅** DSH / koishi 系 cordis 宿主）
+
+> 这一节只对吃 cordis 契约的宿主有效。WorkBuddy 等宿主请直接看用法 C（MCP）。
 
 ```powershell
 Copy-Item .\quiz-autofill "$env:USERPROFILE\.dsh\plugins\quiz-autofill" -Recurse
@@ -76,7 +90,48 @@ Copy-Item .\quiz-autofill "$env:USERPROFILE\.dsh\plugins\quiz-autofill" -Recurse
 | `quiz_fix` | 只改不一致的题 |
 | `quiz_redo` | 找「重做/再做一次」并点击（可 `dryRun` 只看候选） |
 
-## 用法 C：接进别的智能体
+## 用法 C：MCP 连接器（通用，推荐给非 cordis 宿主）
+
+`mcp/server.mjs` 是零依赖的 stdio MCP 服务，工具和上面那张表一一对应。
+任何认 MCP 的宿主都能挂：WorkBuddy、DSH、Claude Desktop、Cursor……
+
+**DSH**：在全局 `mcp.json`（agent 目录，通常是 `~/.dsh/mcp.json`）里加一段，路径换成你的实际位置：
+
+```json
+{
+  "mcpServers": {
+    "quiz-autofill": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["C:/path/to/quiz-autofill/mcp/server.mjs"]
+    }
+  }
+}
+```
+
+**WorkBuddy**：仓库本身就是合规的本地插件包（`.codebuddy-plugin/plugin.json` + `mcp.json` + `skills/`），
+放进本地插件市场再注册即可：
+
+```powershell
+$dst = "$env:USERPROFILE\.workbuddy\plugins\marketplaces\workbuddy-plugins-local\quiz-autofill"
+New-Item -ItemType Directory -Force $dst | Out-Null
+Copy-Item .\* $dst -Recurse -Force
+# 再按 skill-plugin-creator 里的 register_plugin.py 注册，或在插件市场里“从本地目录添加”
+```
+
+两点前提写清楚：
+
+1. `mcp.json` 里写的是 `node` + `${PLUGIN_ROOT}/mcp/server.mjs`，**要求本机装了 Node**（宿主不托管运行时）
+2. 引擎跑的是 PowerShell 脚本，需要 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
+
+手动验证连接是否正常（不经过宿主）：
+
+```powershell
+'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{}}}' |
+  node mcp/server.mjs
+```
+
+## 用法 D：接进别的智能体（自己写集成）
 
 `lib/core.js` 导出普通 async 函数（`status / windows / scan / run / redo / applyAnswers / verify / fix`）；
 `ps/xxt.ps1` 是纯 PowerShell 引擎，任何语言都能起子进程调：
@@ -180,7 +235,7 @@ Unblock-File .\ps\xxt.ps1                                   # 仅当文件是从
 ## 开发
 
 ```powershell
-node test/smoke.mjs                              # 模块加载 + 工具注册 + 核心层 + 匹配桥
+node test/smoke.mjs                              # 模块加载 + 工具注册 + 核心层 + 匹配桥 + MCP 清单
 $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一次客户端
 ```
 
@@ -196,6 +251,9 @@ $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一�
 - 0.3.1：产物路径不再跟调用方 cwd 走；`Await` 显式判超时（原来会无限期阻塞）；
   加 `windows` 诊断；Chromium 外壳会被点名而不是伪装成「没找到窗口」；
   查窗口查两遍并尝试渲染器子窗口。
+- 0.4.0：加 `mcp/`（零依赖 stdio MCP 服务，9 个工具）与 WorkBuddy 插件包
+  （`.codebuddy-plugin/plugin.json` + `mcp.json` + `skills/`）；
+  子进程输出按 utf8→gbk 兜底解码，执行策略那类错误不再变乱码。
 
 ## 许可
 

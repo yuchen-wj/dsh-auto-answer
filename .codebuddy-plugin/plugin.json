@@ -1,0 +1,50 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "quiz-autofill",
+  "version": "0.4.0",
+  "description": "屏幕上任何答题页面的自动填充：UI 自动化读题（不注入）、系统 OCR 认题干、按题号点选项，只填充不提交",
+  "author": {
+    "name": "yuchen-wj"
+  },
+  "homepage": "https://github.com/yuchen-wj/quiz-autofill",
+  "repository": "https://github.com/yuchen-wj/quiz-autofill",
+  "license": "MIT",
+  "keywords": [
+    "quiz",
+    "automation",
+    "uiautomation",
+    "ocr",
+    "windows",
+    "chaoxing"
+  ],
+  "extensions": {
+    "ai.workbuddy": {
+      "schemaVersion": "1.0.0",
+      "display": {
+        "displayName": {
+          "zh": "答题自动填充",
+          "en": "Quiz Autofill"
+        },
+        "description": {
+          "zh": "对屏幕上已经打开的答题页自动填充答案：UIA 读题、OCR 认题干、按题号点选项并逐题回读，永不点提交。",
+          "en": "Fills answers into an already-open quiz page via Windows UI Automation and OCR. Never clicks submit."
+        }
+      },
+      "connectors": [
+        {
+          "id": "quiz-autofill.local",
+          "name": "quiz-autofill",
+          "displayName": {
+            "zh": "本机引擎",
+            "en": "Local engine"
+          },
+          "description": {
+            "zh": "在本机用 UI Automation 与系统 OCR 读写当前答题窗口，不联网、不注入页面。",
+            "en": "Reads and clicks the quiz window locally with UI Automation and Windows OCR. No network, no page injection."
+          },
+          "provider": "quiz-autofill"
+        }
+      ]
+    }
+  }
+}
