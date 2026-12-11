@@ -138,6 +138,8 @@ public class X {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, IntPtr extra);
   public struct RECT { public int Left, Top, Right, Bottom; }
@@ -150,6 +152,17 @@ public class X {
     mouse_event(0x0004, 0, 0, 0, IntPtr.Zero);
   }
   public static IntPtr Foreground() { try { return GetForegroundWindow(); } catch { return IntPtr.Zero; } }
+  // 抢前台：先还原窗口，再用 Alt 键解锁前台切换限制，最多试 3 次
+  public static bool ForceFore(IntPtr h) {
+    try { ShowWindow(h, 9); } catch {}
+    for (int i = 0; i < 3; i++) {
+      try { keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero); } catch {}
+      try { SetForegroundWindow(h); } catch {}
+      System.Threading.Thread.Sleep(140);
+      if (GetForegroundWindow() == h) return true;
+    }
+    return GetForegroundWindow() == h;
+  }
   public static void Wheel(int delta) { mouse_event(0x0800, 0, 0, (uint)delta, IntPtr.Zero); }
   public static List<IntPtr> All() { var l = new List<IntPtr>(); _keep = delegate(IntPtr h, IntPtr i) { l.Add(h); return true; }; EnumWindows(_keep, IntPtr.Zero); return l; }
   public static List<IntPtr> Children(IntPtr parent) { var l = new List<IntPtr>(); _keep = delegate(IntPtr h, IntPtr i) { l.Add(h); return true; }; EnumChildWindows(parent, _keep, IntPtr.Zero); return l; }
@@ -659,15 +672,18 @@ function Do-Ocr([string]$out) {
     }
 }
 
-# 按屏幕坐标点一下。只允许点在目标窗口内，防误点。
-function Do-ClickAt([int]$px, [int]$py) {    $h = Get-ScreenWindow
+# 按屏幕坐标点一下。只允许点在目标窗口内，且必须先把目标窗口抢到前台，否则点的是别人。
+function Do-ClickAt([int]$px, [int]$py) {
+    $h = Get-ScreenWindow
     $r = [X]::Rect($h)
     if ($px -lt $r.Left -or $px -gt $r.Right -or $py -lt $r.Top -or $py -gt $r.Bottom) {
         throw ("坐标 ($px,$py) 不在目标窗口内（窗口 $($r.Left),$($r.Top) - $($r.Right),$($r.Bottom)），拒绝点击")
     }
     if ($DryRun) { Write-Host ("dry: 本应点击 $px,$py"); return }
-    [void][X]::SetForegroundWindow($h)
-    Start-Sleep -Milliseconds 150
+    if (-not [X]::ForceFore($h)) {
+        throw ("目标窗口没能切到前台（当前前台 hwnd=$([X]::Foreground())），拒绝点击，避免点到别的窗口")
+    }
+    Start-Sleep -Milliseconds 180
     [X]::Click($px, $py)
     Start-Sleep -Milliseconds 250
     Write-Host ("已点击 $px,$py")
@@ -704,8 +720,8 @@ function Do-OcrPass([string]$out, [int]$maxScreens, [int]$wheel) {
         $bmp = [System.Drawing.Bitmap]::FromFile($png)
         $lines = @(Ocr-Layout $bmp)
         $bmp.Dispose()
-        # 调试期先保留截图，便于人工核对页面（提交前会改回按 -KeepShot 清理）
-        if ($KeepShot) { Write-Host ("keep " + $png) }
+        # 默认不留截图；-KeepShot 时保留（截图里可能有别的窗口内容）
+        if (-not $KeepShot) { Remove-Item $png -Force -ErrorAction SilentlyContinue }
         $screens += [pscustomobject]@{ i = $i; lines = $lines }
         $key = (($lines | Select-Object -First 4 | ForEach-Object { $_.t }) -join '|')
         if ($i -gt 0 -and $key -eq $lastKey) { break }   # 滚不动了/到底了
