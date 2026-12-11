@@ -39,8 +39,8 @@ if ($DryRun) {
 } else {
   if (Test-Path $Target) { Remove-Item $Target -Recurse -Force }
   New-Item -ItemType Directory -Force -Path $Target | Out-Null
-  $args = @($src, $Target, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') + ($exclude | ForEach-Object { '/XD'; $_ })
-  & robocopy.exe @args | Out-Null
+  $rcArgs = @($src, $Target, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') + ($exclude | ForEach-Object { '/XD'; $_ })
+  & robocopy.exe @rcArgs | Out-Null
   if ($LASTEXITCODE -ge 8) { throw "robocopy 失败，退出码 $LASTEXITCODE" }
 }
 
