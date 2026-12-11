@@ -75,6 +75,10 @@ node bin/quiz.mjs redo                                     # 点它
 **扫描摘要**：`scan --full` 是一行一题的紧凑表（题干 70 字、每个选项 24 字），够用来判答案；
 要逐字核对就读数据目录的 `work/scan.json`，那里是完整原文。
 
+**别把题目传上去**：题干、选项、题库、截图全部落在数据目录（仓库外），提交前跑
+`npm run leak` 自查——被跟踪文件里出现产物、本机路径、密钥或真实题目痕迹都会直接报错。
+细节见 [SECURITY.md](SECURITY.md)「数据落在哪」。
+
 ## 用法 B：插件（DSH / koishi 系 cordis 宿主）
 
 > 这是本项目的主用法。其它宿主的插件体系（WorkBuddy 那类）不加载 cordis 插件，故不适用。
@@ -248,6 +252,7 @@ Unblock-File .\ps\xxt.ps1                                   # 仅当文件是从
 
 ```powershell
 node test/smoke.mjs                              # 模块加载 + 工具注册 + 核心层 + 匹配桥 + MCP 清单
+node test/leak-check.mjs                         # 提交前自查：产物/本机路径/密钥/真实题目
 $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一次客户端
 ```
 
@@ -277,6 +282,10 @@ $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一�
 - 0.5.2：扫描摘要改成一题一行的紧凑表（题干 70 字、选项各 24 字），一次就能读完，
   完整原文仍在 `work\scan.json`；题干裁剪上下各留 4px，识别结果太短或以「（」结尾时
   放大到 3 倍重认一次；`install.ps1` 支持覆盖升级（先清旧目录），不用再 `remove_bundle`。
+- 0.5.3：隐私加固。`Resolve-Out` 发现产物要写进代码仓库时会告警；`.gitignore` 补全
+  `tree*.json` / `text.json` / `progress.txt` / `redo.txt` / `*.jsonl` 等产物；
+  新增 `test/leak-check.mjs`（`npm run leak`）：被跟踪文件里出现产物、本机路径、密钥
+  或真实题目痕迹就报错，工作区里散落的产物只提醒（防 `git add -f`）。
 
 ## 许可
 
