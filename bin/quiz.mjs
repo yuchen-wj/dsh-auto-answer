@@ -17,7 +17,7 @@
  * 只填充，不提交。手动边界见 README「人的活和程序的活」。
  */
 import { readFileSync } from 'node:fs'
-import { status, scan, run, redo, applyAnswers, verify, fix, wrongQuestions, windows, clean } from '../lib/core.js'
+import { status, scan, run, redo, applyAnswers, verify, fix, wrongQuestions, windows, clean, ocrScreen, clickPoint } from '../lib/core.js'
 
 function parseArgs(argv) {
   const out = { _: [] }
@@ -72,6 +72,10 @@ const HELP = `屏幕答题自动填充（只填充，不提交）
   redo   [--dry-run]                    找「重做/再做一次」按钮并点击
   wrong                                 读批改结果页文本，列出错题与正确答案（只读）
 
+图像模式（网页层不暴露无障碍时用，例如 Edge / Chrome 打开的智慧树）:
+  shot                                  截当前浏览器窗口整屏 OCR，输出每行文本 + 窗口相对坐标
+  click  --x 158 --y 437 [--dry-run]    在窗口内按相对坐标点一下（点击前会先把目标窗口抢到前台）
+
 环境变量:
   QUIZ_HOME   数据目录（题库、工作文件）。默认 $DSH_HOME/auto-answer，否则 ~/.quiz-autofill
 `
@@ -92,6 +96,10 @@ try {
     case 'fix': out = await fix(parseAnswers(args)); break
     case 'redo': out = await redo({ dryRun: !!(args['dry-run'] || args.dryRun) }); break
     case 'wrong': out = await wrongQuestions(); break
+    case 'shot': out = await ocrScreen(); break
+    case 'click':
+      out = await clickPoint({ x: Number(args.x), y: Number(args.y), dryRun: !!(args['dry-run'] || args.dryRun) })
+      break
     case 'help':
     case '--help':
     case '-h': out = HELP; break
