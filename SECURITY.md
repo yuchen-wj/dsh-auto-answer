@@ -27,6 +27,37 @@
 - **不绕过 PowerShell 执行策略**：不用 `-ExecutionPolicy Bypass`。策略拦截时只给正常解法
   （`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` + `Unblock-File`），不改机器级策略。
 
+## 数据落在哪 / 别把题目传到仓库
+
+这是最容易出事的环节：**扫描产物里有题干原文、选项、窗口标题，截图里可能还有任意内容**。
+一旦 `git add` 进了仓库、推上 GitHub，历史里就再也删不干净。
+
+| 类别 | 默认位置 | 会不会进仓库 |
+|---|---|---|
+| 题干/选项/题目结构 | `<数据目录>\work\scan.json` | 不会（数据目录在仓库外） |
+| 题库 | `<数据目录>\bank.json` | 不会 |
+| 截图 | `<数据目录>\work\shots\*.png`，默认用完即删 | 不会 |
+| 进度/调试 | `<数据目录>\work\progress.txt`、`redo.txt` | 不会 |
+
+数据目录 = `QUIZ_HOME` → `$DSH_HOME/auto-answer` → `~/.quiz-autofill`，**不在代码仓库里**。
+
+三道防线：
+
+1. **引擎侧**：`Resolve-Out` 解析产物路径时，如果发现你要写进代码仓库目录，会当场 `Write-Warning` 提醒
+2. **`.gitignore`**：`work/`、`shots/`、`*.png`、`*.log`、`scan*.json`、`plan*.json`、`bank.json`、`tree*.json`、`text.json`、`progress.txt`、`redo.txt`、`*.jsonl` 全部忽略
+3. **提交前自查**：`node test/leak-check.mjs`（或 `npm run leak`）——
+   - 被跟踪文件里出现产物 → **报错退出**
+   - 文本里出现 `C:\Users\<你的用户名>\…` 这种本机路径、密钥特征、或「（单选题）+ 我的答案/正确答案」这类真实题目痕迹 → 报错
+   - 工作区里散落的产物（已被忽略）→ 只提醒，防止 `git add -f` 硬加
+
+想让它自动跑，装个钩子即可（本仓库不替你改 git 配置）：
+
+```powershell
+"node test/leak-check.mjs" | Set-Content .git/hooks/pre-commit -Encoding ascii
+```
+
+> 注意：安装副本（`~/.dsh/plugins/…`）里没有 `.git`，脚本会直接跳过，不算失败。
+
 ## 建议用法
 
 1. 单独开一个答题用的桌面会话，关掉聊天、邮件、网银、密码管理器。
@@ -34,11 +65,14 @@
 3. 第一次用新页面时先 `--dry-run`，看它打算点哪几题。
 4. 敏感环境里用 `QUIZ_HOME` 指到临时目录，跑完删掉。
 5. 不要 `-AllowAnyWindow` 跑在你自己都不确定是什么窗口的桌面上。
+6. 分享日志/截图求助前，先跑一遍 `npm run leak`，并把 `scan.json` / `bank.json` 换成本地留档。
 
 ## 审计记录
 
-- 仓库跟踪文件：源码、CLI、引擎脚本、测试、README；`bank.json`、`scan.json`、`plan.json`、`shots/`、`work/` 全部在 `.gitignore` 里。
+- 仓库跟踪文件：源码、CLI、引擎脚本、测试、README；`bank.json`、`scan.json`、`plan.json`、`shots/`、`work/`、`tree*.json`、`text.json`、`progress.txt`、`redo.txt` 全部在 `.gitignore` 里。
+- 17 个提交的全部历史里搜过产物路径（`work/`、`shots/`、`*.png`、`scan.json` …）：**一次都没提交过**。
 - 提交历史里搜过 `ghp_` / `github_pat_` / `token=` / `password=` / `api_key` / `secret`：无命中。
+- 被跟踪文件里搜过本机用户名/绝对路径：只有 README 里的 `C:\Users\<你>` 占位符。
 - Node 侧零第三方依赖（无 `node_modules`）；PowerShell 只用系统自带组件（UIAutomation、System.Drawing、Windows.Media.Ocr）。
 
 ## 报告问题

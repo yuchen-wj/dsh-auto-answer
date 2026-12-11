@@ -1,9 +1,23 @@
+# 依赖与构建产物
 node_modules/
+
+# 引擎产物：一律写在数据目录（~/.dsh/auto-answer/work），这里是兜底，
+# 万一有人把 -OutJson 指到仓库里，也别让它被提交
 work/
 shots/
 *.png
+*.jpg
 *.log
+progress.txt
+redo.txt
+tree*.json
+text.json
+scan*.json
+plan*.json
 bank.json
-scan.json
-plan.json
+_match_*.json
+*.jsonl
+
+# 编辑器 / 系统
 .DS_Store
+Thumbs.db

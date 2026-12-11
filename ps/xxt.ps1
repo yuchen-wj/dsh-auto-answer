@@ -40,6 +40,11 @@ function Resolve-Out([string]$p) {
     if (-not [System.IO.Path]::IsPathRooted($p)) { $p = Join-Path (Get-OutRoot) $p }
     $dir = Split-Path -Parent $p
     if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    # 产物可能含题干原文、窗口标题、甚至截图——写进代码仓库就有被提交上去的风险
+    $repoRoot = Split-Path -Parent $PSScriptRoot
+    if ($p.ToLower().StartsWith($repoRoot.ToLower() + '\')) {
+        Write-Warning ("产物落在代码仓库里了：$p —— 别提交它（仓库可能被推上去）。默认应写在数据目录 " + (Get-OutRoot))
+    }
     return $p
 }
 
