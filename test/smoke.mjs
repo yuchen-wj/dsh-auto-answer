@@ -28,7 +28,7 @@ mod.apply({
   logger: () => ({ info() { }, warn() { }, error() { } }),
   tools: { register(def) { tools[def.name] = def; return () => { } } }
 })
-for (const name of ['quiz_status', 'quiz_scan', 'quiz_run', 'quiz_apply', 'quiz_verify', 'quiz_fix', 'quiz_redo', 'quiz_wrong']) {
+for (const name of ['quiz_status', 'quiz_windows', 'quiz_scan', 'quiz_run', 'quiz_apply', 'quiz_verify', 'quiz_fix', 'quiz_redo', 'quiz_wrong']) {
   ok('注册 ' + name, !!tools[name] && typeof tools[name].execute === 'function')
 }
 ok('quiz_scan 有 from/to/full 参数', !!tools.quiz_scan.parameters.properties.from && !!tools.quiz_scan.parameters.properties.full)
@@ -40,7 +40,7 @@ ok('quiz_redo 有 dryRun', !!tools.quiz_redo.parameters.properties.dryRun)
 
 console.log('\n[2] 核心层与宿主无关')
 const core = await import(url('lib/core.js'))
-for (const fn of ['status', 'scan', 'run', 'redo', 'applyAnswers', 'verify', 'fix', 'wrongQuestions', 'parseWrong', 'probeState', 'digest', 'reportPlan']) {
+for (const fn of ['status', 'windows', 'scan', 'run', 'redo', 'applyAnswers', 'verify', 'fix', 'wrongQuestions', 'parseWrong', 'probeState', 'digest', 'reportPlan']) {
   ok('core 导出 ' + fn, typeof core[fn] === 'function')
 }
 const { dataRoot, bankPath, workDir } = await import(url('lib/store.js'))
