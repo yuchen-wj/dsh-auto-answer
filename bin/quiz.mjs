@@ -17,7 +17,7 @@
  * 只填充，不提交。手动边界见 README「人的活和程序的活」。
  */
 import { readFileSync } from 'node:fs'
-import { status, scan, run, redo, applyAnswers, verify, fix } from '../lib/core.js'
+import { status, scan, run, redo, applyAnswers, verify, fix, wrongQuestions } from '../lib/core.js'
 
 function parseArgs(argv) {
   const out = { _: [] }
@@ -68,6 +68,7 @@ const HELP = `屏幕答题自动填充（只填充，不提交）
   verify --answers <json>               只比对，不点选
   fix    --answers <json>               只改不一致的题（重做用）
   redo   [--dry-run]                    找「重做/再做一次」按钮并点击
+  wrong                                 读批改结果页文本，列出错题与正确答案（只读）
 
 环境变量:
   QUIZ_HOME   数据目录（题库、工作文件）。默认 $DSH_HOME/auto-answer，否则 ~/.quiz-autofill
@@ -86,6 +87,7 @@ try {
     case 'verify': out = await verify(parseAnswers(args)); break
     case 'fix': out = await fix(parseAnswers(args)); break
     case 'redo': out = await redo({ dryRun: !!(args['dry-run'] || args.dryRun) }); break
+    case 'wrong': out = await wrongQuestions(); break
     case 'help':
     case '--help':
     case '-h': out = HELP; break
