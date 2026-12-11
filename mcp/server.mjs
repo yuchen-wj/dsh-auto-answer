@@ -140,6 +140,27 @@ const TOOLS = [
     description: '读批改结果页的文本（只读，不动页面），列出「我的答案 ≠ 正确答案」的题号和正确答案。批改页不可点，改答案要先重做。',
     inputSchema: { type: 'object', additionalProperties: false, properties: {} },
     run: () => core.wrongQuestions()
+  },
+  {
+    name: 'quiz_shot',
+    description: '图像模式：截当前目标窗口（优先浏览器）整屏 OCR，返回每行文本 + 窗口相对坐标。网页层不暴露无障碍时用它看题。只读。',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+    run: () => core.ocrScreen()
+  },
+  {
+    name: 'quiz_click',
+    description: '图像模式：在目标窗口内按窗口相对坐标点一下（左键）。x/y 取自 quiz_shot 的行坐标；点击前会先把目标窗口抢到前台，抢不到就拒绝点击。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['x', 'y'],
+      properties: {
+        x: { type: 'number', description: '窗口内相对 X' },
+        y: { type: 'number', description: '窗口内相对 Y' },
+        dryRun: { type: 'boolean', description: '只打印，不实际点击' }
+      }
+    },
+    run: (a) => core.clickPoint({ x: a.x, y: a.y, dryRun: !!a.dryRun })
   }
 ]
 
