@@ -205,7 +205,12 @@ function Ocr-Bitmap([System.Drawing.Bitmap]$bmp) {
         $parts = @($row | Sort-Object x | ForEach-Object { [string]$_.t })
         $lines += ($parts -join ' ')
     }
-    return ([string]($lines -join ' '))
+    $text = [string]($lines -join ' ')
+    # Windows OCR 会把字距偏大的页面逐字拆成独立 word，拼回来就是「胡 锦 涛 指 出」。
+    # 中文（含常见标点）之间的空白直接吃掉；英文单词之间的空格不受影响。
+    $cjk = '[\u4e00-\u9fa5\u3000-\u303f\uff00-\uffef]'
+    $text = [regex]::Replace($text, "(?<=$cjk)\s+(?=$cjk)", '')
+    return $text
 }
 
 # ---------------- 窗口与元素 ----------------
@@ -726,7 +731,8 @@ function Do-Pass([int]$from, [int]$to) {
     # 长任务要留心跳：调用方（智能体/终端）看不到 stdout 的中间输出，
     # 但可以隔几秒读一次 work/progress.txt 判断「还在动」还是「卡死了」。
     $progressFile = Resolve-Out 'progress.txt'
-    try { [System.IO.File]::WriteAllText($progressFile, '', (New-Object System.Text.UTF8Encoding $false)) } catch { }
+    # 带 BOM 建文件：Windows PowerShell 的 Get-Content 默认按 ANSI 读，没 BOM 中文会花屏
+    try { [System.IO.File]::WriteAllText($progressFile, '', (New-Object System.Text.UTF8Encoding $true)) } catch { }
     Write-Tick ("pass 开始 from=$from to=$to")
 
     $labelMode = @(Get-QuestionsByLabel).Count -gt 0
