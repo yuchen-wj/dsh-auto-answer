@@ -12,6 +12,7 @@
   [switch]$AllowAnyWindow,
   [switch]$KeepShot,
   [switch]$Keep,
+  [int]$TtlHours = 24,
   [string]$OutJson = 'shots\scan.json',
   [string]$Shot = 'shots\xxt-live.png'
 )
@@ -56,13 +57,28 @@ function Resolve-Repo([string]$p) {
     return (Join-Path (Split-Path -Parent $PSScriptRoot) $p)
 }
 
-# 上一轮的临时产物，开跑前清掉：这工具本来就是实时读当前屏幕，
-# 旧截图/旧文本留在磁盘上只会变成隐私残留。scan.json / plan.json 不动（本轮还要用）。
-function Clear-PreviousRun {
+# 过期的临时产物才清。**不能每跑一步就清**：扫描 → 看错题 → 只改错的那几题
+# 这条链要跨好几次调用，中间把 scan.json / plan.json 删了，后面的 fix 就没有依据了。
+# 所以按时间清：默认 24 小时（截图和进度这类含画面/流水的东西只留 2 小时）。
+function Clear-StaleArtifacts {
     if ($Keep) { return }
     $root = Get-OutRoot
-    foreach ($pat in @('shots\*.png', 'progress.txt', 'tree*.json', 'text.json', 'redo.txt', '_match_*.json')) {
-        Get-ChildItem (Join-Path $root $pat) -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    $now = Get-Date
+    $shotTtl = [Math]::Min($TtlHours, 2)
+    $rules = @(
+        @{ Pat = 'shots\*.png'; Hours = $shotTtl },
+        @{ Pat = 'progress.txt'; Hours = $shotTtl },
+        @{ Pat = 'redo.txt'; Hours = $shotTtl },
+        @{ Pat = 'text.json'; Hours = $TtlHours },
+        @{ Pat = 'tree*.json'; Hours = $TtlHours },
+        @{ Pat = 'scan.json'; Hours = $TtlHours },
+        @{ Pat = 'plan.json'; Hours = $TtlHours },
+        @{ Pat = '_match_*.json'; Hours = $TtlHours }
+    )
+    foreach ($rule in $rules) {
+        Get-ChildItem (Join-Path $root $rule.Pat) -File -ErrorAction SilentlyContinue |
+            Where-Object { ($now - $_.LastWriteTime).TotalHours -gt $rule.Hours } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -1191,8 +1207,8 @@ function Do-Answer {
 
 # ---------------- 入口 ----------------
 
-# 实时工具，不留旧东西：开跑前先清上一轮的临时件（-Keep 可关闭这个行为）
-Clear-PreviousRun
+# 只清过期的（默认 24 小时，截图 2 小时），别把正在用的中间结果删了
+Clear-StaleArtifacts
 
 switch ($Action) {
     'scan' {

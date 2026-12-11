@@ -112,15 +112,20 @@ cd <仓库目录>
 没在 `checksums.txt` 里登记过的版本会被**拒绝**（除非显式 `-AllowUnverified`）。
 这是唯一能安全做到「一条命令从网址更新」的形态——不建议 `iex (iwr ...)`，那等于把执行权交给那个 URL。
 
-**数据不长期保存**：这是实时工具，读的是你此刻的屏幕。
+**数据不长期保存，但别按步删**：这是实时工具，读的是你此刻的屏幕；可「扫描 → 看错题 → 只改错的那几题」
+要跨好几次调用，中途把 `scan.json` / `plan.json` 删了，后面的 `fix` 就没有依据了。所以按**时间**清：
 
-| 时机 | 行为 |
-|---|---|
-| 每次开跑前 | 自动清掉上一轮的 `shots/*.png`、`progress.txt`、`tree*.json`、`text.json`、`redo.txt`、`_match_*.json` |
-| 单次动作结束 | 截图默认删除（`-KeepShot` 才留） |
-| 想立刻全清 | `node bin/quiz.mjs clean`（题库 `bank.json` 保留） |
+| 对象 | 保留时长 | 说明 |
+|---|---|---|
+| `scan.json` / `plan.json` | **24 小时** | 同一件事的中间结果，跨步骤要用；超时才清 |
+| `tree*.json` / `text.json` / `redo.txt` / `_match_*.json` | 24 小时 | 同上 |
+| `shots/*.png`（截图） | **2 小时** | 含画面，最敏感，短保留 |
+| `progress.txt` / `redo.txt` | 2 小时 | 运行时流水，事后无用 |
+| `bank.json` | **永久** | 题库，从不自动删 |
 
-只有 `scan.json`（本轮题干）和 `plan.json`（本轮要点的答案）会留到下一次运行——它们是同一次任务的中间结果，下次开跑前不会被动（属于本轮数据），跑完 `clean` 即可清空。
+- 想改保留时长：`-TtlHours 48`（截图固定不超过它和 2 小时的较小值）
+- 想立刻清空：`node bin/quiz.mjs clean`（题库保留）
+- 想完全关掉自动清理：`-Keep`
 
 | 工具 | 作用 |
 |---|---|
@@ -308,9 +313,11 @@ $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一�
   `tree*.json` / `text.json` / `progress.txt` / `redo.txt` / `*.jsonl` 等产物；
   新增 `test/leak-check.mjs`（`npm run leak`）：被跟踪文件里出现产物、本机路径、密钥
   或真实题目痕迹就报错，工作区里散落的产物只提醒（防 `git add -f`）。
-- 0.5.4：实时化 + 安全更新。每次开跑前清掉上一轮的临时产物（`-Keep` 可关），
-  新增 `clean` 动作/命令；新增 `update.ps1`（下载 → 比对 SHA256 → 解压 → 安装，
-  未登记版本拒绝），配 `checksums.txt`。
+- 0.5.4：新增 `update.ps1`（下载 → 比对 SHA256 → 解压 → 安装，未登记版本拒绝）与 `checksums.txt`。
+  （该版的「每次开跑前清临时产物」在 0.5.5 被纠正。）
+- 0.5.5：把清理改成**按时间清**——`scan.json` / `plan.json` 等中间结果留 24 小时，
+  截图和流水留 2 小时，`bank.json` 永不删；参数 `-TtlHours N` 可调。
+  按步清理会让「扫描 → 看完错题 → 只改错题」这条链断掉，`fix` 失去依据。
 
 ## 许可
 

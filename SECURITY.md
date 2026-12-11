@@ -41,18 +41,22 @@
 
 数据目录 = `QUIZ_HOME` → `$DSH_HOME/auto-answer` → `~/.quiz-autofill`，**不在代码仓库里**。
 
-### 不留旧数据（实时工具）
+### 不留旧数据（实时工具，但按时间清）
 
-这工具是实时读当前屏幕的，没必要把历史攒着。默认行为：
+这工具是实时读当前屏幕的，没必要把历史攒着；但**不能每跑一步就清**：
+「扫描 → 看错题 → 只改错的那几题」要跨好几次调用，中间删了 `scan.json` / `plan.json`，
+后面的 `fix` 就失去依据，只能整页重扫。
 
-| 时机 | 清理内容 |
-|---|---|
-| 每次引擎开跑前 | `shots/*.png`、`progress.txt`、`tree*.json`、`text.json`、`redo.txt`、`_match_*.json` |
-| 单次动作结束 | `shots/*.png`（`-KeepShot` 才保留） |
-| `node bin/quiz.mjs clean` | 数据目录里除 `bank.json` 外的全部文件 |
-| `-Keep` 开关 | 关闭「开跑前清理」，用来复现问题 |
+默认策略（按文件修改时间判断）：
 
-留在磁盘上的只有本轮任务的 `scan.json` / `plan.json`，跑完 `clean` 就没了。
+| 对象 | 保留 | 理由 |
+|---|---|---|
+| `scan.json` / `plan.json` / `tree*.json` / `text.json` / `_match_*.json` | 24 小时 | 同一任务的中间结果，跨步骤要用 |
+| `shots/*.png`、`progress.txt`、`redo.txt` | 2 小时 | 含画面/流水，最敏感，短保留 |
+| `bank.json` | 永久 | 题库，自动清理永不碰它 |
+
+- 每次引擎启动只清**超期**的，没过期的一律不动
+- `-TtlHours N` 改时长；`-Keep` 完全关掉；`node bin/quiz.mjs clean` 立刻全清（题库保留）
 
 ### 更新也要验签
 
