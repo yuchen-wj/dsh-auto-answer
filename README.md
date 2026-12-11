@@ -77,10 +77,18 @@ node bin/quiz.mjs redo                                     # 点它
 > 这是本项目的主用法。其它宿主的插件体系（WorkBuddy 那类）不加载 cordis 插件，故不适用。
 
 ```powershell
-Copy-Item .\dsh-auto-answer "$env:USERPROFILE\.dsh\plugins\dsh-auto-answer" -Recurse
-# profile 的 dependencies 加： "dsh-auto-answer": "link:C:/Users/<你>/.dsh/plugins/dsh-auto-answer"
-# profile 的 dsh.profile.bundles 加： "dsh-auto-answer"
+cd <仓库目录>
+.\install.ps1            # 复制到 ~/.dsh/plugins/dsh-auto-answer + 接线 profile + 跑 smoke
+.\install.ps1 -DryRun    # 只想看会改什么
 ```
+
+脚本做三件事：复制文件（跳过 `.git` / `node_modules` / 产物）、往 profile 的
+`dependencies` 和 `dsh.profile.bundles` 里接线（认得旧名 `quiz-autofill`，会就地改名而不是挂两份）、
+跑一遍 `test/smoke.mjs`。装完**重启 DSH** 生效。
+
+**不要装在会话工作区里。** 工作区可能被沙箱接管过 ACL，PowerShell 会把它判成「远端」，
+`RemoteSigned` 也拦：`未对文件进行数字签名 / 无法在当前系统上运行该脚本`。
+装到 `~/.dsh/plugins/` 下没这个问题——`install.ps1` 默认就装那儿。
 
 | 工具 | 作用 |
 |---|---|
@@ -88,10 +96,14 @@ Copy-Item .\dsh-auto-answer "$env:USERPROFILE\.dsh\plugins\dsh-auto-answer" -Rec
 | `quiz_windows` | 诊断：每个可见窗口暴露了多少元素 / Document / 选项（只读，不动页面） |
 | `quiz_scan` | 整页扫描，返回题干+选项，并报告步长是否偏大（只读，慢） |
 | `quiz_run` | 题库自动作答；这页已作答则拒绝重扫（`force:true` 才重排） |
-| `quiz_apply` | 按给定答案整题点选 |
+| `quiz_apply` | 按给定答案整题点选（一次传全部题号，别分批） |
 | `quiz_verify` | 只比对，不点 |
 | `quiz_fix` | 只改不一致的题 |
 | `quiz_redo` | 找「重做/再做一次」并点击（可 `dryRun` 只看候选） |
+
+**扫描慢的时候看哪**：整页扫描不往 stdout 打中间输出，但每滚一屏都会往数据目录的
+`work\progress.txt` 追加一行（`round=7 pct=42 已收=18 最大题号=18 用时=31s`）。
+工具看起来像卡住时先读这个文件——有新的行就是还在动，最后一行停住不动才是真卡。
 
 ## 用法 C：MCP 连接器（可选）
 
@@ -251,6 +263,11 @@ $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一�
 - 0.5.0：改回 `dsh-auto-answer`，定位收敛为 **DSH 插件**；
   删掉 WorkBuddy 打包（`.codebuddy-plugin/`、`skills/`、`mcp.json`、`ai.workbuddy/`），
   只在 DSH / cordis 系 + 命令行上做维护。`mcp/` 留作可选的统一入口。
+- 0.5.1：修 0.5.0 的回归——`ps/xxt.ps1` 被一次并行提交覆盖回旧版，
+  和 `lib/engine.js` 的绝对路径拼成了非法路径，导致整页扫描每题 OCR 都抛异常、
+  死磕到 1200 秒超时（换台机器实测到过）。这次：引擎恢复 `Resolve-Out` 统一解析产物路径，
+  `engine.js` 不再擅自补绝对路径；补 OCR 连续失败熔断；扫描写 `work/progress.txt` 心跳；
+  新增 `install.ps1` 一键装到 `~/.dsh/plugins` 并接线 profile。
 
 ## 许可
 

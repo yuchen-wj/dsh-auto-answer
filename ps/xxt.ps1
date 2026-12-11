@@ -1,5 +1,5 @@
 ﻿param(
-  [ValidateSet('scan', 'click', 'goto', 'answer', 'dump', 'sweep', 'pass', 'apply', 'verify', 'fix', 'probe', 'tree', 'redo')]
+  [ValidateSet('scan', 'click', 'goto', 'answer', 'dump', 'sweep', 'pass', 'apply', 'verify', 'fix', 'probe', 'tree', 'windows', 'redo')]
   [string]$Action = 'scan',
   [int]$Hwnd = 0,
   [int]$N = 0,
@@ -14,6 +14,49 @@
   [string]$OutJson = 'shots\scan.json',
   [string]$Shot = 'shots\xxt-live.png'
 )
+
+# ---------------- 路径 ----------------
+# 相对路径一律挂在「数据目录」下，不跟调用方 cwd 走。
+# 调用方（engine.js / 各种宿主）传相对名时，产物落在 work/ 下；传绝对路径就原样用。
+# 规则和 lib/store.js 一致：QUIZ_HOME > $DSH_HOME/auto-answer > ~/.quiz-autofill
+$script:OutRoot = $null
+function Get-OutRoot {
+    if ($script:OutRoot) { return $script:OutRoot }
+    if ($env:QUIZ_HOME -and $env:QUIZ_HOME.Trim()) { $root = $env:QUIZ_HOME.Trim() }
+    elseif ($env:DSH_HOME -and $env:DSH_HOME.Trim()) { $root = Join-Path $env:DSH_HOME.Trim() 'auto-answer' }
+    else {
+        $home = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+        $root = Join-Path $home '.quiz-autofill'
+    }
+    $work = Join-Path $root 'work'
+    if (-not (Test-Path -LiteralPath $work)) { New-Item -ItemType Directory -Force -Path $work | Out-Null }
+    $script:OutRoot = $work
+    return $work
+}
+
+# 相对 -> 数据目录下的绝对路径；绝对路径原样返回（调用方可能已经补好了）
+function Resolve-Out([string]$p) {
+    if ([string]::IsNullOrWhiteSpace($p)) { $p = 'out.json' }
+    if (-not [System.IO.Path]::IsPathRooted($p)) { $p = Join-Path (Get-OutRoot) $p }
+    $dir = Split-Path -Parent $p
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    return $p
+}
+
+# 仓库内的相对路径（题库样例、辅助脚本）按脚本位置算，不按 cwd
+function Resolve-Repo([string]$p) {
+    if ([string]::IsNullOrWhiteSpace($p)) { return '' }
+    if ([System.IO.Path]::IsPathRooted($p)) { return $p }
+    return (Join-Path (Split-Path -Parent $PSScriptRoot) $p)
+}
+
+# 长任务心跳：调用方看不到 stdout 的中间输出，但可以读 work/progress.txt 判断「还在动」还是「卡死」
+function Write-Tick([string]$msg) {
+    try {
+        $line = ("[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $msg)
+        [System.IO.File]::AppendAllText((Resolve-Out 'progress.txt'), $line + "`n", (New-Object System.Text.UTF8Encoding $false))
+    } catch { }
+}
 
 # 学习通客户端（Chromium 壳）答题页工具 —— 不注入、不挂钩：
 #   读：UI Automation 取题目结构与选项，题干走截图 + Windows 自带 OCR
@@ -39,6 +82,7 @@ public class X {
   public delegate bool EnumProc(IntPtr h, IntPtr l);
   static EnumProc _keep;
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumProc cb, IntPtr l);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
@@ -58,6 +102,7 @@ public class X {
     mouse_event(0x0004, 0, 0, 0, IntPtr.Zero);
   }
   public static List<IntPtr> All() { var l = new List<IntPtr>(); _keep = delegate(IntPtr h, IntPtr i) { l.Add(h); return true; }; EnumWindows(_keep, IntPtr.Zero); return l; }
+  public static List<IntPtr> Children(IntPtr parent) { var l = new List<IntPtr>(); _keep = delegate(IntPtr h, IntPtr i) { l.Add(h); return true; }; EnumChildWindows(parent, _keep, IntPtr.Zero); return l; }
   public static string Cls(IntPtr h) { var s = new StringBuilder(256); GetClassNameW(h, s, 256); return s.ToString(); }
   public static string Title(IntPtr h) { var s = new StringBuilder(512); GetWindowTextW(h, s, 512); return s.ToString(); }
   public static RECT Rect(IntPtr h) { RECT r; GetWindowRect(h, out r); return r; }
@@ -86,10 +131,16 @@ $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-O
         $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
     })[0]
 
-function Await($WinRtTask, $ResultType) {
+function Await($WinRtTask, $ResultType, [int]$TimeoutMs = 20000) {
     $m = $asTaskGeneric.MakeGenericMethod($ResultType)
     $t = $m.Invoke($null, @($WinRtTask))
-    $t.Wait(30000) | Out-Null
+    # 只 Wait 不判结果的话，任务超时后 .Result 会无限期阻塞，整个引擎挂死、外面连错都收不到
+    if (-not $t.Wait($TimeoutMs)) { throw ("WinRT 调用超时（{0}ms）：{1}" -f $TimeoutMs, $ResultType.Name) }
+    if ($t.IsFaulted) {
+        $e = $t.Exception
+        while ($e -and $e.InnerException) { $e = $e.InnerException }
+        throw ("WinRT 调用失败：{0}" -f $e.Message)
+    }
     $t.Result
 }
 
@@ -172,40 +223,129 @@ function Count-Options($root) {
     return $n
 }
 
+# 一个窗口的无障碍树概况：元素数、有没有 Document、有多少选项、是不是 Chromium 外壳
+function Get-TreeFacts($root) {
+    $n = 0; $docs = 0; $opts = 0
+    try {
+        foreach ($e in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+            $n++
+            $ct = $e.Current.ControlType.ProgrammaticName
+            if ($ct -eq 'ControlType.Document') { $docs++ }
+            elseif ($ct -eq 'ControlType.RadioButton' -or $ct -eq 'ControlType.CheckBox') { $opts++ }
+            if ($n -ge 4000) { break }
+        }
+    } catch { }
+    $cls = ''
+    try { $cls = [string]$root.Current.ClassName } catch { }
+    $chromium = $cls -match 'Chrome_WidgetWin|RootView|BrowserRootView|ClientView|Intermediate D3D Window'
+    return [pscustomobject]@{ elements = $n; documents = $docs; options = $opts; cls = $cls; chromium = $chromium }
+}
+
+# 顶层树只有外壳时，试试渲染器子窗口——Chromium 的网页层在它里面
+function Find-ChromiumContent([IntPtr]$h) {
+    foreach ($c in [X]::Children($h)) {
+        $cls = [X]::Cls($c)
+        if ($cls -notmatch 'Chrome_RenderWidgetHostHWND|Chrome_WidgetWin_0|Intermediate D3D Window') { continue }
+        try {
+            $r = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$c)
+            if (-not $r) { continue }
+            $f = Get-TreeFacts $r
+            if ($f.options -gt 0) { return [pscustomobject]@{ root = $r; facts = $f } }
+        } catch { }
+    }
+    return $null
+}
+
 # 选窗口：谁身上的选项控件多就是谁。学习通只是加分项，不是必要条件。
 function Find-TargetWindow {
     if ($Hwnd -ne 0) { return [IntPtr]$Hwnd }
-    $best = [IntPtr]::Zero; $bestScore = -1; $bestNote = ''
-    $seen = @()   # 所有候选窗口的概况，失败时打出来，别让人猜
+    $minOpts = if ($AllowAnyWindow) { 4 } else { 8 }
+    $candidates = @()
+    $chromium = @()
+
+    # 查两遍：Chromium 的无障碍树按需建立，第一遍常是空的
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        $best = [IntPtr]::Zero; $bestScore = -1; $bestNote = ''
+        $candidates = @(); $chromium = @()
+        foreach ($h in [X]::All()) {
+            if (-not [X]::IsWindowVisible($h)) { continue }
+            $r = [X]::Rect($h)
+            $w = $r.Right - $r.Left; $ht = $r.Bottom - $r.Top
+            if ($w -lt 400 -or $ht -lt 300) { continue }   # 任意尺寸都行，只挡掉弹窗/工具条
+            $title = [X]::Title($h)
+            $proc = try { (Get-Process -Id ([X]::Pid($h)) -ErrorAction Stop).ProcessName } catch { '' }
+            if ([string]::IsNullOrWhiteSpace($title) -and [string]::IsNullOrWhiteSpace($proc)) { continue }
+            $root = $null
+            try { $root = [System.Windows.Automation.AutomationElement]::FromHandle($h) } catch { continue }
+            if (-not $root) { continue }
+            $f = Get-TreeFacts $root
+            if ($f.options -lt $minOpts -and $f.chromium) {
+                $hit = Find-ChromiumContent $h
+                if ($hit) { $root = $hit.root; $f = $hit.facts }
+            }
+            $candidates += ("{0} | {1} | 元素 {2} / 文档 {3} / 选项 {4}" -f $proc, $title, $f.elements, $f.documents, $f.options)
+            if ($f.chromium -and $f.documents -eq 0) { $chromium += ("{0} | {1} | {2}" -f $proc, $title, $f.cls) }
+            # 门槛：至少 8 个选项控件才算"像答题页"；不像的话绝不点，防止误操作别的软件
+            if ($f.options -lt $minOpts) { continue }
+            $bonus = if ($proc -match 'cxstudy|xuexi|chaoxing') { 20 } else { 0 }
+            $score = $f.options + $bonus
+            if ($score -gt $bestScore) {
+                $bestScore = $score; $best = $h
+                $bestNote = ("{0} | {1} | {2} 个选项控件" -f $proc, $title, $f.options)
+            }
+        }
+        if ($best -ne [IntPtr]::Zero) {
+            Write-Host "target: $bestNote"
+            return $best
+        }
+        if ($attempt -eq 1) { Start-Sleep -Milliseconds 350 }
+    }
+
+    $msg = @()
+    $msg += "没找到像答题页的窗口（门槛 $minOpts 个单选/复选框）。"
+    if ($chromium.Count) {
+        $msg += ''
+        $msg += '检测到 Chromium 内核窗口，但无障碍树里只有外壳、没有网页层：'
+        foreach ($c in $chromium) { $msg += '  - ' + $c }
+        $msg += ''
+        $msg += '这是渲染器的无障碍默认关闭（Edge / Chrome / 新版学习通都是 Chromium 内核），'
+        $msg += '不是「窗口没在前台」，把窗口拉到前台也不会变。两条出路：'
+        $msg += '  1) 带 --force-renderer-accessibility 重启浏览器再试'
+        $msg += '  2) 换回暴露原生 RadioButton / CheckBox 的页面（旧版客户端、原生控件窗口）'
+    } else {
+        $msg += '把答题页切到前台、别最小化再试。'
+    }
+    if ($candidates.Count) {
+        $msg += ''
+        $msg += '候选窗口（进程 | 标题 | 元素数 / 文档数 / 选项数）：'
+        foreach ($c in $candidates) { $msg += '  ' + $c }
+    }
+    $msg += ''
+    $msg += '本次没有点击任何东西。'
+    throw ($msg -join "`n")
+}
+
+# 诊断：把当前所有可见窗口的暴露情况列一遍，不做任何动作
+function Do-Windows {
+    Write-Host ("{0,-18} {1,-7} {2,-11} {3,6} {4,8} {5,8}  {6}" -f '进程', 'PID', '大小', '元素', '文档', '选项', '标题 | 类名')
+    $n = 0
     foreach ($h in [X]::All()) {
         if (-not [X]::IsWindowVisible($h)) { continue }
         $r = [X]::Rect($h)
         $w = $r.Right - $r.Left; $ht = $r.Bottom - $r.Top
-        if ($w -lt 400 -or $ht -lt 300) { continue }   # 任意尺寸都行，只挡掉弹窗/工具条
+        if ($w -lt 200 -or $ht -lt 150) { continue }
         $title = [X]::Title($h)
-        $proc = try { (Get-Process -Id ([X]::Pid($h)) -ErrorAction Stop).ProcessName } catch { '' }
-        if ([string]::IsNullOrWhiteSpace($title) -and [string]::IsNullOrWhiteSpace($proc)) { continue }
+        $proc = try { (Get-Process -Id ([X]::Pid($h)) -ErrorAction Stop).ProcessName } catch { '?' }
         $root = $null
-        try { $root = [System.Windows.Automation.AutomationElement]::FromHandle($h) } catch { continue }
+        try { $root = [System.Windows.Automation.AutomationElement]::FromHandle($h) } catch { }
         if (-not $root) { continue }
-        $opts = Count-Options $root
-        if ($opts -gt 0) { $seen += ("{0} | {1} | {2} 个选项" -f $proc, $title, $opts) }
-        # 门槛：至少 8 个选项控件才算"像答题页"；不像的话绝不点，防止误操作别的软件
-        $minOpts = if ($AllowAnyWindow) { 4 } else { 8 }
-        if ($opts -lt $minOpts) { continue }
-        $bonus = if ($proc -match 'cxstudy|xuexi|chaoxing') { 20 } else { 0 }
-        $score = $opts + $bonus
-        if ($score -gt $bestScore) {
-            $bestScore = $score; $best = $h
-            $bestNote = ("{0} | {1} | {2} 个选项控件" -f $proc, $title, $opts)
-        }
+        $f = Get-TreeFacts $root
+        $flag = if ($f.chromium -and $f.documents -eq 0) { '  [Chromium 外壳：没有网页层]' } else { '' }
+        $n++
+        Write-Host ("{0,-18} {1,-7} {2,-11} {3,6} {4,8} {5,8}  {6}" -f $proc, ([X]::Pid($h)), ("{0}x{1}" -f $w, $ht), $f.elements, $f.documents, $f.options, (($title -replace '\s+', ' ') + ' | ' + $f.cls + $flag))
     }
-    if ($best -eq [IntPtr]::Zero) {
-        $detail = if ($seen.Count) { "`n候选窗口：" + ($seen -join "`n  ") } else { "`n（一个带选项控件的窗口都没有，客户端可能最小化或停在非答题页）" }
-        throw ("没找到像答题页的窗口（门槛 $($minOpts) 个选项控件）：把答题页切到前台、别最小化。" + $detail)
-    }
-    Write-Host "target: $bestNote"
-    return $best
+    Write-Host ""
+    Write-Host "共 $n 个候选窗口。选项 > 0 才可能被当成答题页；Chromium 外壳若文档/选项都是 0，就是渲染器无障碍没开。"
 }
 
 $script:Root = $null
@@ -351,10 +491,9 @@ function Get-Shot {
     $h = (Get-Root).Current.NativeWindowHandle
     $r = [X]::Rect([IntPtr]$h)
     $script:Origin = @{ X = $r.Left; Y = $r.Top }
-    $dir = Split-Path -Parent $Shot
-    if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
-    [void][X]::Grab([IntPtr]$h, (Join-Path (Get-Location) $Shot))
-    $script:Bmp = [System.Drawing.Bitmap]::FromFile((Join-Path (Get-Location) $Shot))
+    $shotPath = Resolve-Out $Shot
+    [void][X]::Grab([IntPtr]$h, $shotPath)
+    $script:Bmp = [System.Drawing.Bitmap]::FromFile($shotPath)
     return $script:Bmp
 }
 
@@ -441,6 +580,8 @@ function Do-Scan($skip = $null) {
     $top = $cr.Top; $bottom = $cr.Bottom
 
     $result = @()
+    $ocrFail = 0          # 连续 OCR 失败计数（熔断用）
+    $firstError = ''
     foreach ($q in $qs) {
         if ($q.N -gt 0 -and $skip -and $skip.ContainsKey([int]$q.N)) { continue }  # 这一屏之前已经 OCR 过就不重复花钱
         $opts = Get-Options $q.El
@@ -451,7 +592,20 @@ function Do-Scan($skip = $null) {
         if ($stemBottom - $q.Y -lt 16) { continue }
 
         $stem = ''
-        try { $stem = Get-StemText $q $opts } catch { Write-Warning ("OCR 失败 #" + $q.N + " @line " + $_.InvocationInfo.ScriptLineNumber + ": " + $_.Exception.Message); $stem = '' }
+        try {
+            $stem = Get-StemText $q $opts
+            $ocrFail = 0
+        } catch {
+            $ocrFail++
+            if (-not $firstError) { $firstError = $_.Exception.Message }
+            # 熔断：连着几题都 OCR 不出来，说明不是个别题目切边，而是截图/路径/OCR 本身坏了。
+            # 以前这里是每题 catch 后继续，结果整页滚 120 轮、1200 秒超时，外面什么错都看不到。
+            if ($ocrFail -ge 5) {
+                throw ("连续 $ocrFail 题 OCR 失败，已中止扫描（不是个别题目问题）。`n首个错误：$firstError`n" +
+                    "常见原因：产物路径非法（写不出截图）、窗口被遮挡、OCR 语言包缺失。先用 -Action windows 看窗口状态。")
+            }
+            $stem = ''
+        }
         $type = Get-TypeFromText $stem
         if (-not $type) {
             if ($opts.Count -eq 2) { $type = 'judge' }
@@ -543,6 +697,12 @@ function Get-Scroller {
 function Do-Pass([int]$from, [int]$to) {
     $sc = Get-Scroller
     if (-not $sc) { throw '找不到可滚动的题目容器' }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    # 长任务要留心跳：调用方（智能体/终端）看不到 stdout 的中间输出，
+    # 但可以隔几秒读一次 work/progress.txt 判断「还在动」还是「卡死了」。
+    $progressFile = Resolve-Out 'progress.txt'
+    try { [System.IO.File]::WriteAllText($progressFile, '', (New-Object System.Text.UTF8Encoding $false)) } catch { }
+    Write-Tick ("pass 开始 from=$from to=$to")
 
     $labelMode = @(Get-QuestionsByLabel).Count -gt 0
     # 题目总数无障碍树里就有，先用它把上界收口，免得为了 1-20 题滚完整页
@@ -580,6 +740,7 @@ function Do-Pass([int]$from, [int]$to) {
         # 目标区间已经收齐就别再往下滚了
         $maxSeen = 0
         foreach ($k in $seen.Keys) { if ([int]$k -gt $maxSeen) { $maxSeen = [int]$k } }
+        Write-Tick ("round=$rounds pct=$([Math]::Round($pct,1)) 已收=$($seen.Count) 最大题号=$maxSeen 用时=$([Math]::Round($sw.Elapsed.TotalSeconds,1))s")
         if ($maxSeen -ge $to) { break }
         if ($pct -ge 99.5) { break }
         if ($pct -le $lastPct + 0.01 -and $rounds -gt 1) { break }  # 滚不动了
@@ -622,6 +783,8 @@ function Do-Pass([int]$from, [int]$to) {
         $next = [Math]::Max(1.0, [Math]::Round($view * 0.62 / ($gapRunMax + 1), 1))
         $hint = "连续漏 $gapRunMax 题：步长偏大（当前步长约 $([Math]::Round($view * 0.62,1))% 视口），建议降到 $next% 左右"
     }
+
+    Write-Tick ("pass 结束 收齐=$($out.Count) 屏数=$rounds 缺=$($stillMissing.Count) 用时=$([Math]::Round($sw.Elapsed.TotalSeconds,1))s")
 
     return [pscustomobject]@{
         items = $out; rounds = $rounds; recovered = $missing.Count; missing = $stillMissing
@@ -772,7 +935,7 @@ function Do-Text([string]$out) {
             }
         } catch { }
     }
-    [System.IO.File]::WriteAllText((Join-Path (Get-Location) $out), ($rows | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding $false))
+    [System.IO.File]::WriteAllText((Resolve-Out $out), ($rows | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding $false))
 }
 
 function Do-Probe {
@@ -838,8 +1001,9 @@ function Do-Tree([string]$out) {
             }
         } catch { }
     }
-    [System.IO.File]::WriteAllText((Join-Path (Get-Location) $out), ($rows | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding $false))
-    Write-Host ("tree: {0} 个元素 -> {1}" -f $rows.Count, $out)
+    $treePath = Resolve-Out $out
+    [System.IO.File]::WriteAllText($treePath, ($rows | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding $false))
+    Write-Host ("tree: {0} 个元素 -> {1}" -f $rows.Count, $treePath)
 }
 
 # 找「重做 / 再做一次 / 重新练习」按钮并点它。
@@ -867,7 +1031,7 @@ function Do-Redo {
     if (-not $cands.Count) {
         $log.Add('没找到「重做」按钮')
         Write-Host '没找到「重做」按钮：可能要先点进作业详情，或这一页本来就是可作答状态'
-        [System.IO.File]::WriteAllLines((Join-Path (Get-Location) 'shots\redo.txt'), $log, (New-Object System.Text.UTF8Encoding $false))
+        [System.IO.File]::WriteAllLines((Resolve-Out 'shots\redo.txt'), $log, (New-Object System.Text.UTF8Encoding $false))
         return
     }
     foreach ($c in $cands) { $log.Add("候选: $($c.type) $($c.name) @$($c.cx),$($c.cy)") }
@@ -876,7 +1040,7 @@ function Do-Redo {
     if ($DryRun) {
         $log.Add("dry: 本应点击「$($hit.name)」")
         Write-Host ("dry: 本应点击「" + $hit.name + "」")
-        [System.IO.File]::WriteAllLines((Join-Path (Get-Location) 'shots\redo.txt'), $log, (New-Object System.Text.UTF8Encoding $false))
+        [System.IO.File]::WriteAllLines((Resolve-Out 'shots\redo.txt'), $log, (New-Object System.Text.UTF8Encoding $false))
         return
     }
 
@@ -919,7 +1083,7 @@ function Do-Redo {
         if ($nm -match $pat) { $still += $nm.Trim() }
     }
     $log.Add('页面仍可见的重做入口: ' + ($(if ($still.Count) { $still -join ',' } else { '无（可能已进作答页）' })))
-    [System.IO.File]::WriteAllLines((Join-Path (Get-Location) 'shots\redo.txt'), $log, (New-Object System.Text.UTF8Encoding $false))
+    [System.IO.File]::WriteAllLines((Resolve-Out 'shots\redo.txt'), $log, (New-Object System.Text.UTF8Encoding $false))
     Write-Host ("已点击「$($hit.name)」($how)")
 }
 
@@ -927,19 +1091,23 @@ function Do-Answer {
     $scan = Do-Scan
     if (-not $scan.Count) { return '视野内没有可处理的题' }
 
-    if (-not (Test-Path $Bank)) { throw "题库文件不存在: $Bank" }
-    $rawText = [System.IO.File]::ReadAllText((Resolve-Path $Bank).Path, [System.Text.Encoding]::UTF8)
+    $bankPath = Resolve-Repo $Bank
+    if (-not $bankPath -or -not (Test-Path $bankPath)) { throw "题库文件不存在: $bankPath" }
+    $rawText = [System.IO.File]::ReadAllText((Resolve-Path $bankPath).Path, [System.Text.Encoding]::UTF8)
     $raw = $rawText | ConvertFrom-Json
     $items = if ($raw.items) { $raw.items } else { $raw }
 
-    $dir = Join-Path (Get-Location) 'shots'
-    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
-    $tmpIn = Join-Path $dir '_match_in.json'
-    $tmpOut = Join-Path $dir '_match_out.json'
+    $tmpIn = Resolve-Out 'shots\_match_in.json'
+    $tmpOut = Resolve-Out 'shots\_match_out.json'
     $payload = @{ items = @($items); questions = @($scan) } | ConvertTo-Json -Depth 8
     [System.IO.File]::WriteAllText($tmpIn, $payload, (New-Object System.Text.UTF8Encoding $false))
 
-    & node 'tools\match-run.mjs' $tmpIn $tmpOut | Out-Host
+    # 这个动作需要仓库里本不带的 tools/match-run.mjs（核心层走 lib/match.js，不需要它）
+    $matchRun = Resolve-Repo 'tools\match-run.mjs'
+    if (-not (Test-Path $matchRun)) {
+        throw "answer 动作需要 match-run.mjs（$matchRun），本仓库没有带它。要走题库匹配请用 run / apply。"
+    }
+    & node $matchRun $tmpIn $tmpOut | Out-Host
     if (-not (Test-Path $tmpOut)) { throw '匹配脚本没有产出结果' }
     $res = ([System.IO.File]::ReadAllText($tmpOut, [System.Text.Encoding]::UTF8) | ConvertFrom-Json).results
 
@@ -967,9 +1135,11 @@ function Do-Answer {
 switch ($Action) {
     'scan' {
         $r = Do-Scan
+        $outPath = $null
         if ($OutJson) {
+            $outPath = Resolve-Out $OutJson
             $json = $r | ConvertTo-Json -Depth 6
-            [System.IO.File]::WriteAllText((Join-Path (Get-Location) $OutJson), $json, (New-Object System.Text.UTF8Encoding $false))
+            [System.IO.File]::WriteAllText($outPath, $json, (New-Object System.Text.UTF8Encoding $false))
         }
         $i = 0
         foreach ($q in $r) {
@@ -978,7 +1148,7 @@ switch ($Action) {
             Write-Host ("[{0}] #{1} {2} :: {3}" -f $i, $q.n, $q.type, $q.stem)
             Write-Host ("     " + $opts)
         }
-        Write-Host "`n共 $($r.Count) 题在视野内 -> $OutJson"
+        Write-Host "`n共 $($r.Count) 题在视野内 -> $outPath"
     }
     'click' {
         Write-Host (Do-Click)
@@ -997,11 +1167,12 @@ switch ($Action) {
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $p = Do-Pass $From $To
         $sw.Stop()
+        $outPath = Resolve-Out $OutJson
         $json = $p.items | ConvertTo-Json -Depth 6
-        [System.IO.File]::WriteAllText((Join-Path (Get-Location) $OutJson), $json, (New-Object System.Text.UTF8Encoding $false))
+        [System.IO.File]::WriteAllText($outPath, $json, (New-Object System.Text.UTF8Encoding $false))
         Write-Host ("单向下滚 {0} 屏，收齐 {1} 题（{2}-{3}），补扫 {4} 题，步长 {5}%，用时 {6:N1}s" -f $p.rounds, $p.items.Count, $From, $To, $p.recovered, $p.stepPct, ($sw.ElapsedMilliseconds / 1000))
         Write-Host ("编号方式: " + $(if ($p.labelMode) { '题号（Group 名字）' } else { '按出现顺序（页面没有题号标签）' }))
-        if ($p.missing.Count) { Write-Host "仍然缺: $($p.missing -join ',')" } else { Write-Host "覆盖率: 100% -> $OutJson" }
+        if ($p.missing.Count) { Write-Host "仍然缺: $($p.missing -join ',')" } else { Write-Host "覆盖率: 100% -> $outPath" }
         if ($p.gapHint) { Write-Host ("步长分析: " + $p.gapHint) }
         # 一题都没认出来，多半是页面结构变了：把无障碍树 dump 一份，方便核对选择器
         if ($p.items.Count -eq 0) { Do-Tree 'shots\tree.json' }
@@ -1012,13 +1183,17 @@ switch ($Action) {
     'tree' {
         Do-Tree $(if ($OutJson) { $OutJson } else { 'shots\tree.json' })
     }
+    'windows' {
+        Do-Windows
+    }
     'sweep' {
         $r = Do-Sweep $From $To
+        $outPath = Resolve-Out $OutJson
         $json = $r | ConvertTo-Json -Depth 6
-        [System.IO.File]::WriteAllText((Join-Path (Get-Location) $OutJson), $json, (New-Object System.Text.UTF8Encoding $false))
+        [System.IO.File]::WriteAllText($outPath, $json, (New-Object System.Text.UTF8Encoding $false))
         $missing = @()
         for ($i = $From; $i -le $To; $i++) { if (-not ($r | Where-Object { $_.n -eq $i })) { $missing += $i } }
-        Write-Host "扫到 $($r.Count) 题（$From-$To）-> $OutJson"
+        Write-Host "扫到 $($r.Count) 题（$From-$To）-> $outPath"
         if ($missing.Count) { Write-Host "缺: $($missing -join ',')" }
     }
     'apply' {
@@ -1037,8 +1212,8 @@ switch ($Action) {
 
 # 默认不留截图：窗口里可能是别的内容，截图落盘就是隐私残留。要留证据再加 -KeepShot
 if (-not $KeepShot) {
-    $dir = Join-Path (Get-Location) 'shots'
-    if (Test-Path $dir) {
+    $dir = Split-Path -Parent (Resolve-Out $Shot)
+    if ($dir -and (Test-Path $dir)) {
         Get-ChildItem (Join-Path $dir '*.png') -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     }
 }
