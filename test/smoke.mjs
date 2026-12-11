@@ -85,6 +85,19 @@ ok('判断映射到"对"', JSON.stringify(judge.letters) === '["A"]', JSON.strin
 const miss = matchQuestion({ n: 99, type: 'single', stem: '这是一道题库里绝对没有的题，内容完全不同', options: [{ letter: 'A', text: 'x' }] }, index, { threshold: 0.86, ambiguousFloor: 0.7 })
 ok('无关题不误命中', miss.status !== 'hit', miss.status)
 
+console.log('\n[3.5] 扫描摘要')
+const sample = [
+  { n: 1, type: 'single', stem: '下列哪个命令用于查看当前工作目录' + '很长的题干'.repeat(20), options: [{ letter: 'A', text: 'pwd' }, { letter: 'B', text: 'ls' + '很长的选项'.repeat(10) }] },
+  { n: 2, type: 'judge', stem: 'HTTP 协议是无状态协议', options: [{ letter: 'A', text: '对' }, { letter: 'B', text: '错' }] }
+]
+const brief = core.digest(sample, true)
+ok('摘要首行是题型统计', brief.split('\n')[0].startsWith('共 2 题'))
+ok('摘要一题一行', brief.split('\n').filter((l) => l.startsWith('#')).length === 2)
+ok('摘要截断题干', brief.includes('…') && !brief.includes('很长的题干'.repeat(20)))
+ok('摘要保留选项字母', /#1\[single\].*A \| B/.test(brief.replace(/pwd|ls/g, (m) => m)) || /A.*B/.test(brief.split('\n')[1]))
+ok('摘要提示完整原文位置', brief.includes('scan.json'))
+ok('非 full 只给统计', !core.digest(sample, false).includes('#'))
+
 console.log('\n[4] MCP 适配层')
 const mcpServer = path.join(HERE, '..', 'mcp', 'server.mjs')
 const mcpSrc = readFileSync(mcpServer, 'utf8')

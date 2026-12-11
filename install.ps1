@@ -31,12 +31,13 @@ if (-not (Test-Path $profilePkg)) {
   throw "找不到 profile 的 package.json：$profilePkg`n先确认 DSH 装过、profile 名字对不对（默认 desktop）。"
 }
 
-# 1) 复制（跳过 .git / node_modules / 产物目录）
+# 1) 复制（先清旧目录，避免旧文件残留；.git / node_modules / 产物不复制）
 Step '复制插件文件'
 $exclude = @('.git', 'node_modules', 'work', 'shots', '_tmp', 'debug.log')
 if ($DryRun) {
   Say ("  would copy -> {0}（排除 {1}）" -f $Target, ($exclude -join ', '))
 } else {
+  if (Test-Path $Target) { Remove-Item $Target -Recurse -Force }
   New-Item -ItemType Directory -Force -Path $Target | Out-Null
   $args = @($src, $Target, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') + ($exclude | ForEach-Object { '/XD'; $_ })
   & robocopy.exe @args | Out-Null

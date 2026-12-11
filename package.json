@@ -1,6 +1,6 @@
 {
   "name": "dsh-auto-answer",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": false,
   "type": "module",
   "description": "DSH 的答题自动填充插件：Windows UI 自动化读题（不注入）、系统 OCR 认题干、按题号点选项、逐题回读。窗口与页面结构自适配，只填充不提交。",

@@ -72,6 +72,9 @@ node bin/quiz.mjs redo                                     # 点它
 **产物位置**：`-OutJson` / `-Shot` 这类相对路径一律落在数据目录的 `work/` 下，不跟你的当前目录走；
 输出里会打印解析后的绝对路径。想放到别处就直接给绝对路径。
 
+**扫描摘要**：`scan --full` 是一行一题的紧凑表（题干 70 字、每个选项 24 字），够用来判答案；
+要逐字核对就读数据目录的 `work/scan.json`，那里是完整原文。
+
 ## 用法 B：插件（DSH / koishi 系 cordis 宿主）
 
 > 这是本项目的主用法。其它宿主的插件体系（WorkBuddy 那类）不加载 cordis 插件，故不适用。
@@ -89,6 +92,9 @@ cd <仓库目录>
 **不要装在会话工作区里。** 工作区可能被沙箱接管过 ACL，PowerShell 会把它判成「远端」，
 `RemoteSigned` 也拦：`未对文件进行数字签名 / 无法在当前系统上运行该脚本`。
 装到 `~/.dsh/plugins/` 下没这个问题——`install.ps1` 默认就装那儿。
+
+**升级/重装直接再跑一次 `install.ps1` 就行**，它会先清掉旧目录再复制、再接线。
+不需要先 `plugin_manager remove_bundle` —— 那个动作同样要一次 danger-full-access 审批，白多一轮。
 
 | 工具 | 作用 |
 |---|---|
@@ -268,6 +274,9 @@ $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一�
   死磕到 1200 秒超时（换台机器实测到过）。这次：引擎恢复 `Resolve-Out` 统一解析产物路径，
   `engine.js` 不再擅自补绝对路径；补 OCR 连续失败熔断；扫描写 `work/progress.txt` 心跳；
   新增 `install.ps1` 一键装到 `~/.dsh/plugins` 并接线 profile。
+- 0.5.2：扫描摘要改成一题一行的紧凑表（题干 70 字、选项各 24 字），一次就能读完，
+  完整原文仍在 `work\scan.json`；题干裁剪上下各留 4px，识别结果太短或以「（」结尾时
+  放大到 3 倍重认一次；`install.ps1` 支持覆盖升级（先清旧目录），不用再 `remove_bundle`。
 
 ## 许可
 
