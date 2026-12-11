@@ -41,6 +41,24 @@
 
 数据目录 = `QUIZ_HOME` → `$DSH_HOME/auto-answer` → `~/.quiz-autofill`，**不在代码仓库里**。
 
+### 不留旧数据（实时工具）
+
+这工具是实时读当前屏幕的，没必要把历史攒着。默认行为：
+
+| 时机 | 清理内容 |
+|---|---|
+| 每次引擎开跑前 | `shots/*.png`、`progress.txt`、`tree*.json`、`text.json`、`redo.txt`、`_match_*.json` |
+| 单次动作结束 | `shots/*.png`（`-KeepShot` 才保留） |
+| `node bin/quiz.mjs clean` | 数据目录里除 `bank.json` 外的全部文件 |
+| `-Keep` 开关 | 关闭「开跑前清理」，用来复现问题 |
+
+留在磁盘上的只有本轮任务的 `scan.json` / `plan.json`，跑完 `clean` 就没了。
+
+### 更新也要验签
+
+`update.ps1` 从网址取包时先算 SHA256，和仓库里 `checksums.txt` 登记的值比对，不符就删包退出；
+没登记过的版本直接拒绝。**不要**用 `iex (iwr ...)` 那种一把梭——那等于把任意代码执行权交给那个地址。
+
 三道防线：
 
 1. **引擎侧**：`Resolve-Out` 解析产物路径时，如果发现你要写进代码仓库目录，会当场 `Write-Warning` 提醒

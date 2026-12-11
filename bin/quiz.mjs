@@ -17,7 +17,7 @@
  * 只填充，不提交。手动边界见 README「人的活和程序的活」。
  */
 import { readFileSync } from 'node:fs'
-import { status, scan, run, redo, applyAnswers, verify, fix, wrongQuestions, windows } from '../lib/core.js'
+import { status, scan, run, redo, applyAnswers, verify, fix, wrongQuestions, windows, clean } from '../lib/core.js'
 
 function parseArgs(argv) {
   const out = { _: [] }
@@ -63,6 +63,7 @@ const HELP = `屏幕答题自动填充（只填充，不提交）
 命令:
   status                                被选中的窗口 / 本页题数 / 是否已作答 / 题库条数
   windows                               诊断：列出每个可见窗口暴露的元素/文档/选项数，一个动作都不做
+  clean                                 清掉数据目录里的产物（题干/截图/进度），题库保留
   scan   [--from 1] [--to 999] [--full] 整页扫描（只读，约 0.9 秒/题），并报告步长是否偏大
   run    [--dry-run] [--force] [--threshold 0.86]   题库自动作答
   apply  --answers <json>               按答案整题点选（首次作答）
@@ -83,6 +84,7 @@ try {
   switch (cmd) {
     case 'status': out = await status(); break
     case 'windows': out = await windows(); break
+    case 'clean': out = await clean(); break
     case 'scan': out = await scan({ from: args.from, to: args.to, full: !!args.full }); break
     case 'run': out = await run({ from: args.from, to: args.to, dryRun: !!(args['dry-run'] || args.dryRun), threshold: args.threshold, force: !!args.force }); break
     case 'apply': out = await applyAnswers(parseAnswers(args)); break

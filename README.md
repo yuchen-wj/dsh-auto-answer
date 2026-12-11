@@ -100,6 +100,28 @@ cd <仓库目录>
 **升级/重装直接再跑一次 `install.ps1` 就行**，它会先清掉旧目录再复制、再接线。
 不需要先 `plugin_manager remove_bundle` —— 那个动作同样要一次 danger-full-access 审批，白多一轮。
 
+**从网址更新**：用 `update.ps1`，它会先对 SHA256 再装（哈希值来自仓库里的 `checksums.txt`）：
+
+```powershell
+.\update.ps1 -Version 0.5.4 -DryRun     # 先看会下什么
+.\update.ps1 -Version 0.5.4             # 下载 → 校验 → 解压 → 跑 install.ps1
+# 直连 GitHub 不通时，换镜像，校验逻辑不变：
+.\update.ps1 -Version 0.5.4 -BaseUrl https://ghproxy.net/https://github.com/yuchen-wj/dsh-auto-answer/archive/refs/tags
+```
+
+没在 `checksums.txt` 里登记过的版本会被**拒绝**（除非显式 `-AllowUnverified`）。
+这是唯一能安全做到「一条命令从网址更新」的形态——不建议 `iex (iwr ...)`，那等于把执行权交给那个 URL。
+
+**数据不长期保存**：这是实时工具，读的是你此刻的屏幕。
+
+| 时机 | 行为 |
+|---|---|
+| 每次开跑前 | 自动清掉上一轮的 `shots/*.png`、`progress.txt`、`tree*.json`、`text.json`、`redo.txt`、`_match_*.json` |
+| 单次动作结束 | 截图默认删除（`-KeepShot` 才留） |
+| 想立刻全清 | `node bin/quiz.mjs clean`（题库 `bank.json` 保留） |
+
+只有 `scan.json`（本轮题干）和 `plan.json`（本轮要点的答案）会留到下一次运行——它们是同一次任务的中间结果，下次开跑前不会被动（属于本轮数据），跑完 `clean` 即可清空。
+
 | 工具 | 作用 |
 |---|---|
 | `quiz_status` | 被选中的窗口 / 题数 / 是否已作答 / 题库条数（只读） |
@@ -286,6 +308,9 @@ $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一�
   `tree*.json` / `text.json` / `progress.txt` / `redo.txt` / `*.jsonl` 等产物；
   新增 `test/leak-check.mjs`（`npm run leak`）：被跟踪文件里出现产物、本机路径、密钥
   或真实题目痕迹就报错，工作区里散落的产物只提醒（防 `git add -f`）。
+- 0.5.4：实时化 + 安全更新。每次开跑前清掉上一轮的临时产物（`-Keep` 可关），
+  新增 `clean` 动作/命令；新增 `update.ps1`（下载 → 比对 SHA256 → 解压 → 安装，
+  未登记版本拒绝），配 `checksums.txt`。
 
 ## 许可
 
