@@ -6,6 +6,7 @@
  *   4) 设 QUIZ_INTEGRATION=1 时，真的调用引擎拿一次页面状态（会开 powershell）
  */
 import { pathToFileURL } from 'node:url'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -84,8 +85,23 @@ ok('判断映射到"对"', JSON.stringify(judge.letters) === '["A"]', JSON.strin
 const miss = matchQuestion({ n: 99, type: 'single', stem: '这是一道题库里绝对没有的题，内容完全不同', options: [{ letter: 'A', text: 'x' }] }, index, { threshold: 0.86, ambiguousFloor: 0.7 })
 ok('无关题不误命中', miss.status !== 'hit', miss.status)
 
+console.log('\n[4] MCP 适配层')
+const mcpServer = path.join(HERE, '..', 'mcp', 'server.mjs')
+const mcpSrc = readFileSync(mcpServer, 'utf8')
+ok('mcp/server.mjs 存在', mcpSrc.length > 0)
+for (const tool of ['quiz_status', 'quiz_windows', 'quiz_scan', 'quiz_run', 'quiz_apply', 'quiz_verify', 'quiz_fix', 'quiz_redo', 'quiz_wrong']) {
+  ok('MCP 暴露 ' + tool, mcpSrc.includes(`name: '${tool}'`))
+}
+ok('MCP 声明了 initialize', mcpSrc.includes("case 'initialize'"))
+ok('MCP 声明了 tools/call', mcpSrc.includes("case 'tools/call'"))
+const pluginManifest = JSON.parse(readFileSync(path.join(HERE, '..', '.codebuddy-plugin', 'plugin.json'), 'utf8'))
+ok('WorkBuddy 清单 name 与目录一致', pluginManifest.name === 'quiz-autofill')
+ok('WorkBuddy 清单有 display', !!pluginManifest.extensions['ai.workbuddy'].display.displayName.zh)
+const mcpJson = JSON.parse(readFileSync(path.join(HERE, '..', 'mcp.json'), 'utf8'))
+ok('mcp.json 声明了 quiz-autofill 服务', mcpJson.mcpServers['quiz-autofill'].type === 'stdio')
+
 if (process.env.QUIZ_INTEGRATION === '1') {
-  console.log('\n[4] 集成：真的问一次引擎')
+  console.log('\n[5] 集成：真的问一次引擎')
   const out = await tools.quiz_status.execute({})
   console.log(out.split('\n').map((l) => '    ' + l).join('\n'))
   ok('状态里有题库条数', /题库：/.test(out))
