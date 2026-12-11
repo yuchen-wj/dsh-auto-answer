@@ -55,13 +55,13 @@ const TOOLS = [
   },
   {
     name: 'quiz_scan',
-    description: '整页扫描：单向下滚一遍，读回每题题型、题干（OCR）和选项（无障碍树），并报告步长是否偏大。只读不点，慢（约 0.9 秒/题）。',
+    description: '整页扫描：单向下滚一遍，读回每题题型、题干（OCR）和选项（无障碍树），并报告步长是否偏大。只读不点，慢（约 0.9 秒/题）。长任务会往 work/progress.txt 写心跳，卡住时先看它。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
         from: { type: 'integer', description: '起始题号，默认 1' },
-        to: { type: 'integer', description: '结束题号，默认 999' },
+        to: { type: 'integer', description: '结束题号，默认 999；不知道题数就让它自己收口，别硬传 999' },
         full: { type: 'boolean', description: '是否返回每题完整题干与选项（默认只返回摘要）' }
       }
     },
@@ -85,7 +85,7 @@ const TOOLS = [
   },
   {
     name: 'quiz_apply',
-    description: '按给定答案整题点选（自己判答案、或首次作答时用）。answers 是 [{n:题号, letters:["A","C"]}]。只填充，不提交。',
+    description: '按给定答案整题点选（自己判答案、或首次作答时用）。answers 是 [{n:题号, letters:["A","C"]}]。一次把全部题号传进来即可，不必分批。只填充，不提交。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
