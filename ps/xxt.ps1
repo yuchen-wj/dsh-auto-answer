@@ -46,8 +46,17 @@ public class X {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, IntPtr extra);
   public struct RECT { public int Left, Top, Right, Bottom; }
   public static void Dpi() { try { SetProcessDPIAware(); } catch {} }
+  public static void Click(int x, int y) {
+    SetCursorPos(x, y);
+    System.Threading.Thread.Sleep(120);
+    mouse_event(0x0002, 0, 0, 0, IntPtr.Zero);
+    System.Threading.Thread.Sleep(60);
+    mouse_event(0x0004, 0, 0, 0, IntPtr.Zero);
+  }
   public static List<IntPtr> All() { var l = new List<IntPtr>(); _keep = delegate(IntPtr h, IntPtr i) { l.Add(h); return true; }; EnumWindows(_keep, IntPtr.Zero); return l; }
   public static string Cls(IntPtr h) { var s = new StringBuilder(256); GetClassNameW(h, s, 256); return s.ToString(); }
   public static string Title(IntPtr h) { var s = new StringBuilder(512); GetWindowTextW(h, s, 512); return s.ToString(); }
@@ -828,6 +837,7 @@ function Do-Tree([string]$out) {
 # 只在明确调用 redo 时执行；提交/交卷永远是黑名单。
 function Do-Redo {
     $pat = '重做|再做一次|重新做|重新练习|再练|重考|重新答题'
+    $log = New-Object System.Collections.Generic.List[string]
     $cands = @()
     foreach ($e in (Get-Flat)) {
         $ct = $e.Current.ControlType.ProgrammaticName
@@ -840,24 +850,71 @@ function Do-Redo {
         $cands += [pscustomobject]@{
             name = ($nm -replace '\s+', ' ').Trim(); type = $ct; el = $e
             y = [int]$r.Y; isText = ($ct -eq 'ControlType.Text')
+            cx = [int]($r.X + $r.Width / 2); cy = [int]($r.Y + $r.Height / 2)
         }
     }
     if (-not $cands.Count) {
+        $log.Add('没找到「重做」按钮')
         Write-Host '没找到「重做」按钮：可能要先点进作业详情，或这一页本来就是可作答状态'
+        [System.IO.File]::WriteAllLines((Join-Path (Get-Location) 'shots\redo.txt'), $log, (New-Object System.Text.UTF8Encoding $false))
         return
     }
+    foreach ($c in $cands) { $log.Add("候选: $($c.type) $($c.name) @$($c.cx),$($c.cy)") }
     Write-Host ("候选: " + (($cands | ForEach-Object { "$($_.name)" }) -join ' , '))
     $hit = $cands | Sort-Object isText, y | Select-Object -First 1
-    if ($DryRun) { Write-Host ("dry: 本应点击「" + $hit.name + "」"); return }
+    if ($DryRun) {
+        $log.Add("dry: 本应点击「$($hit.name)」")
+        Write-Host ("dry: 本应点击「" + $hit.name + "」")
+        [System.IO.File]::WriteAllLines((Join-Path (Get-Location) 'shots\redo.txt'), $log, (New-Object System.Text.UTF8Encoding $false))
+        return
+    }
+
+    # 先走无障碍 Invoke；不行再退回鼠标点击（等价真人点这个坐标）
     $how = ''
-    try { $how = Invoke-Element $hit.el } catch { $how = 'invoke失败:' + $_.Exception.Message }
-    Start-Sleep -Milliseconds 1500
+    try { $how = Invoke-Element $hit.el } catch { $how = '' }
+    if (-not $how) {
+        try { [X]::Click($hit.cx, $hit.cy); $how = 'mouse' } catch { $how = '失败:' + $_.Exception.Message }
+    }
+    $log.Add("点击「$($hit.name)」($how)")
+    Start-Sleep -Milliseconds 1200
     Reset-Shot
+
+    # 动作确认弹窗：出现「确定/确认/是」就点它（只在这个流程里做）
+    $confirm = @()
+    foreach ($e in (Get-Flat)) {
+        $ct = $e.Current.ControlType.ProgrammaticName
+        if ($ct -ne 'ControlType.Button' -and $ct -ne 'ControlType.Hyperlink') { continue }
+        $nm = ($e.Current.Name -replace '\s+', '').Trim()
+        if ($nm -notmatch '^(确定|确认|是|继续|立即重做|开始重做)$') { continue }
+        $confirm += [pscustomobject]@{ name = $e.Current.Name.Trim(); el = $e }
+    }
+    if ($confirm.Count) {
+        $c = $confirm[0]
+        $how2 = ''
+        try { $how2 = Invoke-Element $c.el } catch { $how2 = '' }
+        $log.Add("确认弹窗：「$($c.name)」($how2)")
+        Write-Host "确认弹窗：$($c.name)"
+        Start-Sleep -Milliseconds 1500
+        Reset-Shot
+    } else {
+        $log.Add('没有确认弹窗')
+    }
+
+    # 记录点了之后页面上还有没有「重做」，方便判断到底进没进作答页
+    $still = @()
+    foreach ($e in (Get-Flat)) {
+        if ($e.Current.ControlType.ProgrammaticName -ne 'ControlType.Hyperlink') { continue }
+        $nm = $e.Current.Name
+        if ($nm -match $pat) { $still += $nm.Trim() }
+    }
+    $log.Add('页面仍可见的重做入口: ' + ($(if ($still.Count) { $still -join ',' } else { '无（可能已进作答页）' })))
+    [System.IO.File]::WriteAllLines((Join-Path (Get-Location) 'shots\redo.txt'), $log, (New-Object System.Text.UTF8Encoding $false))
     Write-Host ("已点击「$($hit.name)」($how)")
 }
 
 function Do-Answer {
-    $scan = Do-Scan    if (-not $scan.Count) { return '视野内没有可处理的题' }
+    $scan = Do-Scan
+    if (-not $scan.Count) { return '视野内没有可处理的题' }
 
     if (-not (Test-Path $Bank)) { throw "题库文件不存在: $Bank" }
     $rawText = [System.IO.File]::ReadAllText((Resolve-Path $Bank).Path, [System.Text.Encoding]::UTF8)
