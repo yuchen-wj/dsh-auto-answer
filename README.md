@@ -18,19 +18,24 @@
 | 选项点选 | UIA `SelectionItem.Select()` / `TogglePattern.Toggle()`，等价真人点击，不移动鼠标 |
 | 漏题检测 | 扫描时按纵向单向下滚并做覆盖率校验：缺的题逐个跳回去补扫；**连续缺 ≥2 题会报告「步长偏大」并给出建议步长** |
 | 提交/交卷 | 黑名单，任何情况下都不点 |
-| 宿主 | 见下面的「支持矩阵」——核心与命令行到哪都能跑，**插件形态分宿主** |
+| 宿主 | 见下面的「支持矩阵」——官方支持 DSH / koishi 系 + 命令行，其它宿主不承诺 |
 
 ## 支持矩阵（先看这张表，别装错）
 
-| 形态 | 谁认 | 怎么装 |
+| 形态 | 支持程度 | 怎么用 |
 |---|---|---|
-| 引擎 + 核心库 + 命令行 | **任何宿主**：WorkBuddy、任意 agent、终端、CI | 直接 `node bin/quiz.mjs <命令>` |
-| **MCP 连接器**（9 个工具） | **任何认 MCP 的宿主**：WorkBuddy、DSH、Claude Desktop、Cursor … | 见「用法 C」 |
-| cordis 插件（`quiz_*` 工具） | **只有 DSH / koishi 系**（`apply(ctx)` + `ctx.tools.register` 契约） | 见「用法 B」 |
+| 引擎 + 核心库 + 命令行 | **官方支持**，任何宿主都能跑 | `node bin/quiz.mjs <命令>` |
+| cordis 插件（`quiz_*` 工具） | **官方支持**：DSH / koishi 系（`apply(ctx)` + `ctx.tools.register` 契约） | 见「用法 B」 |
+| MCP 连接器（9 个工具，`mcp/server.mjs`） | **通用出口，不承诺第三方宿主适配**：DSH 认，其它认 MCP 的宿主理论上也认，但没逐个验证 | 见「用法 C」 |
 
-说清楚一件事：**`lib/index.js` 那层是 cordis 专属的**，WorkBuddy 这类宿主根本不加载插件里的 JS
-（它只认 Agent Plugins 1.0 标准的 `plugin.json` / `skills/` / `mcp.json` / `cli.json`）。
-想在 WorkBuddy 里拿到工具，走 MCP，不要指望 cordis 适配层。
+两句话说清楚：
+
+- **`lib/index.js` 那层是 cordis 专属的**。WorkBuddy 这类宿主根本不加载插件里的 JS
+  （它只认 Agent Plugins 1.0 标准的 `plugin.json` / `skills/` / `mcp.json` / `cli.json`），
+  所以对它们只能走 MCP 或命令行。
+- **WorkBuddy 实测未通过**：连接器能挂上、9 个工具也能被枚举，但引擎脚本放在
+  `E:\自应答` 这类被 PowerShell 判为「非本地」的目录下时，`RemoteSigned` 也照样拦（详见「已知边界」）。
+  装到 `C:\Users\<你>\` 下面就没这个问题——但这条路我们不再投入，出问题按「不支持」处理。
 
 ---
 
@@ -93,7 +98,7 @@ Copy-Item .\quiz-autofill "$env:USERPROFILE\.dsh\plugins\quiz-autofill" -Recurse
 ## 用法 C：MCP 连接器（通用，推荐给非 cordis 宿主）
 
 `mcp/server.mjs` 是零依赖的 stdio MCP 服务，工具和上面那张表一一对应。
-任何认 MCP 的宿主都能挂：WorkBuddy、DSH、Claude Desktop、Cursor……
+**DSH 认这条**；其它认 MCP 的宿主理论上有机会，但没逐个验证，按「不承诺」对待。
 
 **DSH**：在全局 `mcp.json`（agent 目录，通常是 `~/.dsh/mcp.json`）里加一段，路径换成你的实际位置：
 
@@ -103,26 +108,17 @@ Copy-Item .\quiz-autofill "$env:USERPROFILE\.dsh\plugins\quiz-autofill" -Recurse
     "quiz-autofill": {
       "type": "stdio",
       "command": "node",
-      "args": ["C:/path/to/quiz-autofill/mcp/server.mjs"]
+      "args": ["C:/Users/<你>/quiz-autofill/mcp/server.mjs"]
     }
   }
 }
 ```
 
-**WorkBuddy**：仓库本身就是合规的本地插件包（`.codebuddy-plugin/plugin.json` + `mcp.json` + `skills/`），
-放进本地插件市场再注册即可：
-
-```powershell
-$dst = "$env:USERPROFILE\.workbuddy\plugins\marketplaces\workbuddy-plugins-local\quiz-autofill"
-New-Item -ItemType Directory -Force $dst | Out-Null
-Copy-Item .\* $dst -Recurse -Force
-# 再按 skill-plugin-creator 里的 register_plugin.py 注册，或在插件市场里“从本地目录添加”
-```
-
-两点前提写清楚：
-
-1. `mcp.json` 里写的是 `node` + `${PLUGIN_ROOT}/mcp/server.mjs`，**要求本机装了 Node**（宿主不托管运行时）
-2. 引擎跑的是 PowerShell 脚本，需要 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
+**WorkBuddy（未支持，仅记录踩过的坑）**：仓库里有合规的本地插件包
+（`.codebuddy-plugin/plugin.json` + `mcp.json` + `skills/`），装进 `workbuddy-plugins-local`
+并用 `register_plugin.py` 注册后，连接器能被识别、9 个工具也能枚举出来。
+但引擎能不能真的执行取决于脚本所在路径（见「已知边界」里的路径坑），
+这一路不再投入维护，当参考实现看待即可。
 
 手动验证连接是否正常（不经过宿主）：
 
@@ -187,6 +183,12 @@ powershell -File ps/xxt.ps1 -Action windows                      # 诊断：窗�
 - **不支持纯图像题目**：没有无障碍选项控件的（图片选项、纯 canvas）读不到。
 - **改版即失效**：结构兜底只看「容器里有几个单选/复选框」，客户端换渲染方式（选项不再是 Radio/CheckBox）就认不出。
 - **不提交、不读批改**：交卷和错题详情都是人的事。
+- **路径坑（实测）**：脚本放错地方，`RemoteSigned` 也救不了。在 `E:\自应答` 这类目录下，
+  `powershell -File ps/xxt.ps1` 会报「未对文件进行数字签名 / 无法在当前系统上运行该脚本」，
+  即使 `Get-ExecutionPolicy` 显示 `RemoteSigned`、文件也没有 Zone.Identifier。
+  同样内容的脚本放在 `E:\` 根或 `C:\Users\<你>\` 下就正常。
+  这类目录带沙箱写过的 ACL（多出 `Everyone`、一个 capability SID、`TakeOwnership`），
+  与「执行策略判定为远端」相关。**要稳定运行就把整个仓库放到用户目录下**，不要放在被沙箱接管的工作区里。
 
 ## Chromium 系的坑（Edge / Chrome / 新版学习通）
 
