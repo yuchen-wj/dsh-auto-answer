@@ -161,6 +161,42 @@ const TOOLS = [
       }
     },
     run: (a) => core.clickPoint({ x: a.x, y: a.y, dryRun: !!a.dryRun })
+  },
+  {
+    name: 'quiz_text_read',
+    description: '主观题 / 填空题读题：截学习通（或浏览器答题页）窗口做 OCR，返回每行文字和窗口相对坐标。只读，不点任何东西。',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+    run: () => core.readText()
+  },
+  {
+    name: 'quiz_text_fill',
+    description: '主观题 / 填空题填答案：逐字输入作答框/填空框，可一次填多个空（fields）。x、y 可省略，默认自动定位编辑器；只填，不提交。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        text: { type: 'string', description: '要填的答案文字（单个框）' },
+        x: { type: 'number', description: '可选：作答框内的点击点（窗口相对 X）' },
+        y: { type: 'number', description: '可选：作答框内的点击点（窗口相对 Y）' },
+        clear: { type: 'boolean', description: '填入前清空已有内容（默认 true）' },
+        fields: {
+          type: 'array',
+          description: '多个填空框：[{x,y,text}]',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              x: { type: 'number' },
+              y: { type: 'number' },
+              text: { type: 'string' },
+              clear: { type: 'boolean' }
+            }
+          }
+        },
+        dryRun: { type: 'boolean', description: '只报告落点，不点击不输入' }
+      }
+    },
+    run: (a) => core.fillText({ text: a.text, x: a.x, y: a.y, clear: a.clear, fields: a.fields, dryRun: !!a.dryRun })
   }
 ]
 

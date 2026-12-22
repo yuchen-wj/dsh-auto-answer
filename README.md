@@ -1,11 +1,39 @@
 # dsh-auto-answer（DSH 答题自动填充插件）
 
 **对屏幕上「已经打开的答题页面」自动填充答案。**
-读题 → 匹配本地题库（或由你/你的智能体给出答案）→ 点选项 → 逐题回读校验。
+选择题：读题 → 匹配本地题库（或由你/你的智能体给出答案）→ 点选项 → 逐题回读校验。
+主观题 / 填空题：OCR 读题 → 你或你的智能体给答案 → 点进答题框逐字输入 → OCR 回读校验。
 全程走 Windows UI 自动化：**不注入页面、不挂钩进程、永不点提交**。
 
 > 不是网页插件，也不是爬接口。操作的是你屏幕上那个真实窗口：
 > 通过无障碍树读出选项控件、用系统 OCR 认题干文字，然后把答案点上去。
+
+## 左侧栏入口与知识点总结（Web GUI）
+
+装好后左侧栏会出现 **「自应答」** 入口，点开是三个页签：
+
+| 页签 | 作用 |
+|---|---|
+| 题库 | 按科目和章节分组浏览 `<数据目录>/bank.json` 里的题目（不用逐题搜索），可展开看选项与答案、勾选整组；点 **总结选中** 或 **总结全部** |
+| 知识点 | 按科目和章节分组翻阅已保存的知识点。支持搜索、新增、编辑、删除；展开能看到关联题目、联网校核标记和参考来源；可 **导出 Markdown / Word** |
+| 作答 | 先点 **扫描当前页**：自动判断本页是选择题、主观题还是混合页，再决定走题库匹配还是 OCR 读题。选择题可用 **查看状态 / 预演 / 开始填充**；主观题可用 **读题 / 让模型作答 / 填入答案**。执行前会弹出确认，执行中会显示「请不要移动鼠标、不要切换窗口」和进度；扫描提示学习通窗口选项为 0 时，可点 **用无障碍 Edge 打开** |
+
+知识点用 DSH 自己的模型总结（`ctx.llm`，默认走当前模型），带上「科目」和「章节/专题」两层归类，写回同一个 `bank.json` 的 `knowledge` 字段，和题目一起管理、一起备份；没有改动题目匹配逻辑。模型总结时按 15 题一批处理，同标题会合并更新。
+
+默认会再走一遍联网校核（`ctx.web.search`）：把每条知识点的检索资料交给模型修正、补充，只保留实际检索到的来源链接；没有联网服务时自动跳过并用题目总结的结果。面板里可以勾掉 **联网校核** 开关来加快速度，也可以给 `quiz_knowledge_generate` 传 `webSearch:false`。
+
+导出功能会在浏览器里下载文件：`知识点总结-日期.md` 和 `知识点总结-日期.docx`（Word 文档由插件内置的最小 ZIP 写入器生成，不依赖第三方包）。
+
+「扫描当前页」会先读当前答题窗口的无障碍树，判断有没有选项控件、有没有论述/简答/填空题型或富文本编辑器：选择题走题库匹配，主观题走 OCR 读题，两者都有就两边都做。论述/简答/填空题本来就没有单选项控件，所以不会再被误判为“不是答题页”；OCR 读到的题目会出现在上方，下面的「主观题 / 填空题」区可以读题、让模型作答，再点填入答案。真正的选择题页如果仍提示窗口「选项 0」，再点「用无障碍 Edge 打开」（会关闭当前 Edge、带 `--force-renderer-accessibility` 恢复上次会话），在 Edge 里打开学习通答题页再扫描。扫描按当前页纵向滚动读取，不会自动点「下一题」；一题一页的页面需要手动切题。
+
+扫描/填充/读题结束后会自动把原来的 DSH 窗口切回前台，并在面板里弹完成提示。预演只是扫描并匹配题库、不点任何选项；查看状态是只读检查当前页是否已作答、视野内有多少题、题库有多少条，主观题页会直接提示改用扫描读题。
+
+数据目录解析顺序不变：`QUIZ_HOME` → `$DSH_HOME/auto-answer` → `~/.quiz-autofill`。
+面板接口在 `/api/auto-answer/*`，没有 Web 宿主的环境（纯命令行、MCP）不会注册这些接口，原有用法不受影响。
+
+对应工具：`quiz_knowledge_list`（翻阅）、`quiz_knowledge_generate`（总结并保存，不传 ids 就是全部题目；支持 `webSearch`、`webLimit`、`replace`、`hint`）。
+
+还没做完、需要等真实页面素材再验证的功能（多空填空题、自动翻页、混合页一键作答等）记在 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 它通用到什么程度
 
@@ -17,6 +45,7 @@
 | 题干 | 只能 OCR（无障碍树里没有题干文字）。字形会错认，匹配靠模糊兜住 |
 | 选项点选 | UIA `SelectionItem.Select()` / `TogglePattern.Toggle()`，等价真人点击，不移动鼠标 |
 | 漏题检测 | 扫描时按纵向单向下滚并做覆盖率校验：缺的题逐个跳回去补扫；**连续缺 ≥2 题会报告「步长偏大」并给出建议步长** |
+| 主观题 / 填空题 | 文本模式：OCR 读题 + 点进答题框逐字输入（不用剪贴板），支持多个填空框，填后 OCR 回读 |
 | 提交/交卷 | 黑名单，任何情况下都不点 |
 | 宿主 | 见下面的「支持矩阵」——这是 DSH 插件，官方支持 DSH / koishi 系 |
 
@@ -26,7 +55,7 @@
 |---|---|---|
 | cordis 插件（`quiz_*` 工具） | **官方支持**：DSH / koishi 系（`apply(ctx)` + `ctx.tools.register` 契约） | 见「用法 B」 |
 | 引擎 + 核心库 + 命令行 | 官方支持，随便哪个终端 | `node bin/quiz.mjs <命令>` |
-| MCP 连接器（9 个工具，`mcp/server.mjs`） | 可选，DSH 也能认；不作为对外适配承诺 | 见「用法 C」 |
+| MCP 连接器（13 个工具，`mcp/server.mjs`） | 可选，DSH 也能认；不作为对外适配承诺 | 见「用法 C」 |
 
 说明：
 
@@ -63,6 +92,9 @@ node bin/quiz.mjs verify --answers-file wrong.json         # 只比对，不点
 node bin/quiz.mjs fix    --answers-file wrong.json         # 只改不一致的
 node bin/quiz.mjs redo   --dry-run                         # 先看找没找到「重做」按钮
 node bin/quiz.mjs redo                                     # 点它
+node bin/quiz.mjs text-read                                # 主观题/填空题：OCR 读题
+node bin/quiz.mjs text-fill --text "答案文字"              # 填进作答框（自动定位编辑器）
+node bin/quiz.mjs text-fill --text-file answer.txt         # 长文本从文件读
 ```
 
 `--answers` 两种写法都收：`{"题号":["A","C"]}` 或 `[{"n":1,"letters":["A"]}]`。
@@ -137,6 +169,8 @@ cd <仓库目录>
 | `quiz_verify` | 只比对，不点 |
 | `quiz_fix` | 只改不一致的题 |
 | `quiz_redo` | 找「重做/再做一次」并点击（可 `dryRun` 只看候选） |
+| `quiz_text_read` | 主观题/填空题：截学习通/浏览器窗口 OCR 读题，返回每行文字 + 窗口相对坐标（只读） |
+| `quiz_text_fill` | 主观题/填空题：把文字逐字输入作答框/填空框，可一次填多个空；只填不提交 |
 
 **扫描慢的时候看哪**：整页扫描不往 stdout 打中间输出，但每滚一屏都会往数据目录的
 `work\progress.txt` 追加一行（`round=7 pct=42 已收=18 最大题号=18 用时=31s`）。
@@ -170,7 +204,7 @@ DSH 自己也认 MCP，所以想用统一入口时挂这个；不做对外宿主
 
 ## 用法 D：接进别的智能体（自己写集成）
 
-`lib/core.js` 导出普通 async 函数（`status / windows / scan / run / redo / applyAnswers / verify / fix`）；
+`lib/core.js` 导出普通 async 函数（`status / windows / scan / run / redo / applyAnswers / verify / fix / readText / fillText`）；
 `ps/xxt.ps1` 是纯 PowerShell 引擎，任何语言都能起子进程调：
 
 ```powershell
@@ -182,6 +216,8 @@ powershell -File ps/xxt.ps1 -Action probe                       # 一行 PROBE {
 powershell -File ps/xxt.ps1 -Action redo    [-DryRun]
 powershell -File ps/xxt.ps1 -Action tree    -OutJson tree.json   # 页面结构变了时用来核对选择器
 powershell -File ps/xxt.ps1 -Action windows                      # 诊断：窗口都暴露了什么
+powershell -File ps/xxt.ps1 -Action subjread -OutJson subj.json  # 主观题/填空题：OCR 读题
+powershell -File ps/xxt.ps1 -Action subjfill -Plan subjplan.json # 填文本；plan: {fields:[{text,x?,y?}]}
 ```
 
 > 宿主如果再套一层命令白名单（有的智能体会拦 `Add-Type`，而本引擎和 UIA 都要用它），
@@ -224,10 +260,10 @@ powershell -File ps/xxt.ps1 -Action windows                      # 诊断：窗�
 - **不支持纯图像题目**：没有无障碍选项控件的（图片选项、纯 canvas）读不到。
 - **改版即失效**：结构兜底只看「容器里有几个单选/复选框」，客户端换渲染方式（选项不再是 Radio/CheckBox）就认不出。
 - **不提交、不读批改**：交卷和错题详情都是人的事。
-- **路径坑（实测）**：脚本放错地方，`RemoteSigned` 也救不了。在 `E:\自应答` 这类目录下，
+- **路径坑（实测）**：脚本放错地方，`RemoteSigned` 也救不了。在被沙箱接管过的工作区目录下，
   `powershell -File ps/xxt.ps1` 会报「未对文件进行数字签名 / 无法在当前系统上运行该脚本」，
   即使 `Get-ExecutionPolicy` 显示 `RemoteSigned`、文件也没有 Zone.Identifier。
-  同样内容的脚本放在 `E:\` 根或 `C:\Users\<你>\` 下就正常。
+  同样内容的脚本放在普通本地目录或 `C:\Users\<你>\` 下就正常。
   这类目录带沙箱写过的 ACL（多出 `Everyone`、一个 capability SID、`TakeOwnership`），
   与「执行策略判定为远端」相关。**要稳定运行就把整个仓库放到用户目录下**，不要放在被沙箱接管的工作区里。
 
@@ -287,6 +323,33 @@ node bin/quiz.mjs click --x 158 --y 437 --dry-run   # 只看要点哪儿
 局限：OCR 常常只认到题干、认不到浅灰小字选项，选项坐标要靠截图排版推算；
 换一套排版就得重新量一次（同一页内布局固定时可以复用）。
 
+## 主观题 / 填空题（文本模式）
+
+主观题、论述题、填空题没有单选/复选框，前面的扫描和点选都用不上，所以另走一条路：**OCR 读题 + 逐字输入**。
+
+流程：
+
+1. 调 `quiz_text_read`（或 `quiz_shot`）读题：截当前学习通/浏览器答题窗口，返回每行文字 + 窗口相对坐标。
+2. 你（或智能体）自己写答案。
+3. 调 `quiz_text_fill` 传入 `text`：引擎会先把窗口抢到前台，点进答题框，`Ctrl+A` 清空，然后用 Unicode 按键逐字输入。
+4. 引擎填完再截一次屏做 OCR，工具返回「回读命中 x/y 段」的校验结果。
+
+要点：
+
+- **不传 x/y 也能填**：引擎会从上次读题的 OCR 结果里找富文本工具栏（「段落 / 字体 / 字号 / 16px」），点它下方作为编辑器落点；普通填空框没有工具栏时，请传 x、y（窗口相对坐标，点在输入框里）。
+- **多个填空框**：用 `fields: [{ text, x?, y? }, ...]` 一次传进来；每个框都能单独给坐标。
+- **不用剪贴板**：学习通的富文本编辑器对 Ctrl+V 不认（实测），所以用 `SendInput` 的 Unicode 模式逐字键入，不占剪贴板、不依赖输入法。
+- **清空再填**：默认 `clear: true`，先全选删除再输入；不想清空当前框里的内容就传 `clear: false`。
+- **只填不提交**：不点「提交 / 交卷」，也不点「暂时保存」。
+- **回读校验是粗筛**：Windows OCR 对长段落偶有错字，命中比例低时会明确提示「建议看一眼屏幕」，别把它当 100% 保证。
+- 自动定位依赖上一次 `subj.json`，所以先读题再填；直接填且不给 x/y 会报错。
+
+```powershell
+node bin/quiz.mjs text-read
+node bin/quiz.mjs text-fill --text "这里填答案正文"
+# 多个空：fields 走 core/MCP 的 quiz_text_fill，或直接写 subjplan.json 给引擎
+```
+
 ## 安全
 
 它用你的桌面权限、在你面前点控件。误点风险、截图残留、可读到的窗口内容都写在 [SECURITY.md](SECURITY.md) 里，别跳过。
@@ -311,7 +374,7 @@ node test/leak-check.mjs                         # 提交前自查：产物/本�
 $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一次客户端
 ```
 
-引擎 `ps/xxt.ps1` 一个文件，动作：`scan` / `pass` / `sweep` / `apply` / `verify` / `fix` / `probe` / `redo` / `tree` / `windows` / `click` / `goto` / `dump`。
+引擎 `ps/xxt.ps1` 一个文件，动作：`scan` / `pass` / `sweep` / `apply` / `verify` / `fix` / `probe` / `redo` / `tree` / `windows` / `click` / `goto` / `dump` / `subjread` / `subjfill`。
 
 > 改 `ps/xxt.ps1` 必须存成 **UTF-8 with BOM**：Windows PowerShell 5.1 读无 BOM 的 UTF-8 会按 GBK 解析，中文全乱、直接语法报错。
 
@@ -346,6 +409,16 @@ $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一�
 - 0.5.5：把清理改成**按时间清**——`scan.json` / `plan.json` 等中间结果留 24 小时，
   截图和流水留 2 小时，`bank.json` 永不删；参数 `-TtlHours N` 可调。
   按步清理会让「扫描 → 看完错题 → 只改错题」这条链断掉，`fix` 失去依据。
+- 0.6.0：新增**主观题 / 填空题文本模式**：`quiz_text_read` / `quiz_text_fill`（引擎动作
+  `subjread` / `subjfill`）。OCR 读题 → 点进答题框 → 全选清空 → Unicode 逐字输入 → OCR 回读；
+  支持 `fields` 一次填多个空、显式坐标或按工具栏自动定位。不点提交和暂存。
+  新增工具需要**重启 DSH** 才会出现在工具列表里。
+- 0.7.0：DSH 左侧栏「自应答」入口（`sidebar.panellist` + `main` 面板）；题库按科目/章节分组，
+  知识点自动归类、联网校核、参考来源、Markdown / Word 导出；面板接口 `/api/auto-answer/*`。
+- 0.8.0：作答页统一扫描：先读无障碍树判断选择题/主观题/混合页；主观题支持 OCR 读题、
+  模型生成答案、填入答案；新增「用无障碍 Edge 打开」、执行前确认、执行中进度和完成后切回 DSH。
+- 0.8.2：扫描完成后自动切回原窗口；查看状态/预演增加说明和提示；一题一页的学习通窗口降低
+  选项门槛；需要真实页面素材才能验证的多空填空和自动翻页记入 `docs/ROADMAP.md`。
 
 ## 许可
 

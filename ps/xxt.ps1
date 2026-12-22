@@ -1,5 +1,5 @@
 ﻿param(
-  [ValidateSet('scan', 'click', 'goto', 'answer', 'dump', 'sweep', 'pass', 'apply', 'verify', 'fix', 'probe', 'tree', 'windows', 'redo', 'clean', 'ocr', 'ocrpass', 'clickat', 'clicks')]
+  [ValidateSet('scan', 'click', 'goto', 'answer', 'dump', 'sweep', 'pass', 'apply', 'verify', 'fix', 'probe', 'tree', 'windows', 'redo', 'clean', 'ocr', 'ocrpass', 'clickat', 'clicks', 'subjread', 'subjfill')]
   [string]$Action = 'scan',
   [int]$Hwnd = 0,
   [int]$N = 0,
@@ -75,6 +75,9 @@ function Clear-StaleArtifacts {
         @{ Pat = 'tree*.json'; Hours = $TtlHours },
         @{ Pat = 'scan.json'; Hours = $TtlHours },
         @{ Pat = 'plan.json'; Hours = $TtlHours },
+        @{ Pat = 'subj.json'; Hours = $TtlHours },
+        @{ Pat = 'subjplan.json'; Hours = $TtlHours },
+        @{ Pat = 'subjfill.json'; Hours = $TtlHours },
         @{ Pat = '_match_*.json'; Hours = $TtlHours }
     )
     foreach ($rule in $rules) {
@@ -131,6 +134,7 @@ public class X {
   [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumProc cb, IntPtr l);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
@@ -154,7 +158,8 @@ public class X {
   public static IntPtr Foreground() { try { return GetForegroundWindow(); } catch { return IntPtr.Zero; } }
   // 抢前台：先还原窗口，再用 Alt 键解锁前台切换限制，最多试 3 次
   public static bool ForceFore(IntPtr h) {
-    try { ShowWindow(h, 9); } catch {}
+    // 只在最小化时才还原；本来最大化的窗口 show(9) 会把它缩回普通大小
+    try { if (IsIconic(h)) { ShowWindow(h, 9); } } catch {}
     for (int i = 0; i < 3; i++) {
       try { keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero); } catch {}
       try { SetForegroundWindow(h); } catch {}
@@ -186,6 +191,27 @@ public class X {
 '@
 if (-not ('X' -as [type])) { Add-Type -TypeDefinition $cs -ReferencedAssemblies System.Drawing }
 [X]::Dpi() | Out-Null
+
+# 文本注入：不走剪贴板（学习通编辑器对 Ctrl+V 不认），用 SendInput 的 Unicode 模式逐字输入
+$csKeys = @'
+using System;
+using System.Runtime.InteropServices;
+public class SK {
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll", SetLastError=true)] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
+  [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Explicit, Size=40)] public struct INPUT { [FieldOffset(0)] public uint type; [FieldOffset(8)] public KEYBDINPUT ki; }
+  public static void Down(byte vk, byte scan) { keybd_event(vk, scan, 0, UIntPtr.Zero); }
+  public static void Up(byte vk, byte scan) { keybd_event(vk, scan, 2, UIntPtr.Zero); }
+  public static uint TypeChar(char c) {
+    var arr = new INPUT[2];
+    arr[0].type = 1; arr[0].ki.wVk = 0; arr[0].ki.wScan = (ushort)c; arr[0].ki.dwFlags = 4;
+    arr[1].type = 1; arr[1].ki.wVk = 0; arr[1].ki.wScan = (ushort)c; arr[1].ki.dwFlags = 6;
+    return SendInput(2, arr, Marshal.SizeOf(typeof(INPUT)));
+  }
+}
+'@
+if (-not ('SK' -as [type])) { Add-Type -TypeDefinition $csKeys }
 
 # ---------------- OCR ----------------
 
@@ -326,15 +352,24 @@ function Find-ChromiumContent([IntPtr]$h) {
 
 # 选窗口：谁身上的选项控件多就是谁。学习通只是加分项，不是必要条件。
 function Find-TargetWindow {
-    if ($Hwnd -ne 0) { return [IntPtr]$Hwnd }
-    $minOpts = if ($AllowAnyWindow) { 4 } else { 8 }
+    if ($Hwnd -ne 0) {
+        $h = [IntPtr]$Hwnd
+        [void][X]::ForceFore($h)
+        Start-Sleep -Milliseconds 150
+        return $h
+    }
+    $minOpts = if ($AllowAnyWindow) { 2 } else { 8 }
     $candidates = @()
     $chromium = @()
+    $docNoOpts = @()
 
-    # 查两遍：Chromium 的无障碍树按需建立，第一遍常是空的
-    for ($attempt = 1; $attempt -le 2; $attempt++) {
+    # Chromium 的无障碍树按需建立；如果第一遍全是 0 选项，先把最像答题页的窗口切到前台再查，
+    # 有些客户端要窗口激活后才会把网页层/选项控件暴露出来。
+    $activated = @{}
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
         $best = [IntPtr]::Zero; $bestScore = -1; $bestNote = ''
-        $candidates = @(); $chromium = @()
+        $likely = @()
+        $candidates = @(); $chromium = @(); $docNoOpts = @()
         foreach ($h in [X]::All()) {
             if (-not [X]::IsWindowVisible($h)) { continue }
             $r = [X]::Rect($h)
@@ -353,8 +388,22 @@ function Find-TargetWindow {
             }
             $candidates += ("{0} | {1} | 元素 {2} / 文档 {3} / 选项 {4}" -f $proc, $title, $f.elements, $f.documents, $f.options)
             if ($f.chromium -and $f.documents -eq 0) { $chromium += ("{0} | {1} | {2}" -f $proc, $title, $f.cls) }
-            # 门槛：至少 8 个选项控件才算"像答题页"；不像的话绝不点，防止误操作别的软件
-            if ($f.options -lt $minOpts) { continue }
+            if ($f.documents -gt 0 -and $f.options -eq 0) { $docNoOpts += ("{0} | {1}" -f $proc, $title) }
+            $likelyScore = 0
+            if ($f.options -eq 0) {
+                if ($proc -match 'cxstudy|xuexi|chaoxing') { $likelyScore += 50 }
+                elseif ($proc -match '^(msedge|chrome|brave|firefox|360se|qqbrowser|sogou)') { $likelyScore += 20 }
+                if ($title -match '学习通|超星|考试|作业|答题') { $likelyScore += 30 }
+                if ($likelyScore -gt 0 -and $f.documents -gt 0) { $likelyScore += 5 }
+            }
+            if ($likelyScore -gt 0) {
+                $likely += [pscustomobject]@{ h = $h; score = $likelyScore; proc = $proc; title = $title }
+            }
+            # 门槛：普通窗口至少 8 个选项才算"像答题页"；学习通/超星窗口如果已经能读到网页层，
+            # 2 个选项就可能是判断题/单题页，不能因为门槛太高把一题一页的答题页也挡掉。
+            $isQuizWindow = ($proc -match 'cxstudy|xuexi|chaoxing') -or ($title -match '学习通|超星|作业作答')
+            $needOpts = if ($isQuizWindow -and $f.documents -gt 0) { 2 } else { $minOpts }
+            if ($f.options -lt $needOpts) { continue }
             $bonus = if ($proc -match 'cxstudy|xuexi|chaoxing') { 20 } else { 0 }
             $score = $f.options + $bonus
             if ($score -gt $bestScore) {
@@ -364,9 +413,29 @@ function Find-TargetWindow {
         }
         if ($best -ne [IntPtr]::Zero) {
             Write-Host "target: $bestNote"
+            $ok = [X]::ForceFore($best)
+            Start-Sleep -Milliseconds 180
+            if (-not $ok) {
+                throw ("目标窗口没能切到前台（当前前台 hwnd=$([X]::Foreground())）。请先手动点一下学习通/Edge 答题窗口，再重试。")
+            }
+            Write-Host 'target: 已切到前台'
             return $best
         }
-        if ($attempt -eq 1) { Start-Sleep -Milliseconds 350 }
+        $pick = $null
+        foreach ($cand in ($likely | Sort-Object score -Descending)) {
+            $key = $cand.h.ToString()
+            if (-not $activated.ContainsKey($key)) { $pick = $cand; break }
+        }
+        if ($pick) {
+            $activated[$pick.h.ToString()] = $true
+            Write-Host ("target: 先把候选窗口切到前台 -> {0} | {1}" -f $pick.proc, $pick.title)
+            [void][X]::ForceFore($pick.h)
+            Start-Sleep -Milliseconds 700
+        } elseif ($attempt -lt 3) {
+            Start-Sleep -Milliseconds 350
+        } else {
+            break
+        }
     }
 
     $msg = @()
@@ -377,11 +446,20 @@ function Find-TargetWindow {
         foreach ($c in $chromium) { $msg += '  - ' + $c }
         $msg += ''
         $msg += '这是渲染器的无障碍默认关闭（Edge / Chrome / 新版学习通都是 Chromium 内核），'
-        $msg += '不是「窗口没在前台」，把窗口拉到前台也不会变。两条出路：'
+        $msg += '即使切到前台也读不到网页层。两条出路：'
         $msg += '  1) 带 --force-renderer-accessibility 重启浏览器再试'
         $msg += '  2) 换回暴露原生 RadioButton / CheckBox 的页面（旧版客户端、原生控件窗口）'
     } else {
         $msg += '把答题页切到前台、别最小化再试。'
+    }
+    if ($docNoOpts.Count) {
+        $msg += ''
+        $msg += '有窗口能读到网页层，但选项数还是 0（学习通客户端常见）：'
+        foreach ($c in $docNoOpts) { $msg += '  - ' + $c }
+        $msg += '已经把这些候选窗口切到前台试过，选项数还是 0：通常是选项控件没有暴露成无障碍单选框/复选框。请：'
+        $msg += '  1) 用无障碍模式打开 Edge/浏览器再试（带 --force-renderer-accessibility 重启，或点面板里的「用无障碍 Edge 打开」）'
+        $msg += '  2) 确认已经进入具体作业的答题页，不是首页/消息/笔记/课程/云盘/作业列表页面'
+        $msg += '  3) 本工具读取当前页并向下滚动，不会自动点「下一题」；一题一页的页面需要手动切题'
     }
     if ($candidates.Count) {
         $msg += ''
@@ -435,6 +513,8 @@ function Get-RootLoose {
     }
     if ($best -eq [IntPtr]::Zero) { throw '没找到学习通/超星窗口（宽松模式也只认这几个进程名）' }
     $script:Root = [System.Windows.Automation.AutomationElement]::FromHandle($best)
+    [void][X]::ForceFore($best)
+    Start-Sleep -Milliseconds 150
     return $script:Root
 }
 
@@ -623,7 +703,12 @@ function Get-ProcName([IntPtr]$h) {
 }
 
 function Get-ScreenWindow {
-    if ($Hwnd -ne 0) { return [IntPtr]$Hwnd }
+    if ($Hwnd -ne 0) {
+        $h = [IntPtr]$Hwnd
+        [void][X]::ForceFore($h)
+        Start-Sleep -Milliseconds 120
+        return $h
+    }
     $isBrowser = { param($p) $p -match '^(msedge|chrome|brave|firefox|360se|qqbrowser|sogou)' }
     $fg = [X]::Foreground()
     if ($fg -ne [IntPtr]::Zero) {
@@ -639,7 +724,11 @@ function Get-ScreenWindow {
         $a = ($r.Right - $r.Left) * ($r.Bottom - $r.Top)
         if ($a -gt $bestArea) { $best = $h; $bestArea = $a }
     }
-    if ($best -ne [IntPtr]::Zero) { return $best }
+    if ($best -ne [IntPtr]::Zero) {
+        [void][X]::ForceFore($best)
+        Start-Sleep -Milliseconds 150
+        return $best
+    }
     if ($fg -ne [IntPtr]::Zero) { return $fg }
     throw '图像模式找不到目标窗口：把答题页切到前台再试'
 }
@@ -691,7 +780,9 @@ function Do-ClickAt([int]$px, [int]$py) {
 
 # 滚一屏（鼠标滚轮），坐标落在窗口内容区中间
 function Do-Wheel([IntPtr]$h, [int]$delta, [int]$px, [int]$py) {
-    [void][X]::SetForegroundWindow($h)
+    if (-not [X]::ForceFore($h)) {
+        throw ("滚动前目标窗口没能切到前台（当前前台 hwnd=$([X]::Foreground())），拒绝滚动，避免滚到别的窗口")
+    }
     Start-Sleep -Milliseconds 90
     [void][X]::SetCursorPos($px, $py)
     Start-Sleep -Milliseconds 80
@@ -1271,6 +1362,8 @@ function Do-Probe {
 
 # 把当前无障碍树 dump 成 JSON：题目一个都认不出来时用它核对选择器
 function Do-Tree([string]$out) {
+    # 诊断用：严格能选中就选严格的，选不中（例如选项控件为 0）就退回进程名宽松选一个学习通窗口
+    try { [void](Get-Root) } catch { [void](Get-RootLoose) }
     $rows = @()
     foreach ($e in (Get-Flat)) {
         if ($rows.Count -ge 600) { break }
@@ -1418,11 +1511,189 @@ function Do-Answer {
     return ($report -join "`n")
 }
 
+# ---------------- 主观题 / 填空题（文本作答） ----------------
+
+# 找主观题窗口：学习通客户端 / 标题带「学习通」的窗口优先，其次浏览器答题页。
+# 不随便回退到前台任意窗口——填错地方比没填更糟。
+function Get-SubjWindow {
+    if ($Hwnd -ne 0) { return [IntPtr]$Hwnd }
+    $browserRe = '^(msedge|chrome|brave|firefox|360se|qqbrowser|sogou)'
+    $isQuiz = {
+        param($h)
+        $proc = Get-ProcName $h
+        if ($proc -match '^(cxstudy|xuexi|chaoxing)') { return $true }
+        $title = [X]::Title($h)
+        return ($title -match '学习通|超星|作业作答')
+    }
+    $isBrowser = { param($h) (Get-ProcName $h) -match $browserRe }
+    $quizBest = [IntPtr]::Zero; $quizArea = 0
+    $webBest = [IntPtr]::Zero; $webArea = 0
+    foreach ($h in [X]::All()) {
+        if (-not [X]::IsWindowVisible($h)) { continue }
+        $r = [X]::Rect($h)
+        if ($r.Left -le -10000 -or $r.Top -le -10000) { continue }
+        $w = $r.Right - $r.Left; $ht = $r.Bottom - $r.Top
+        if ($w -lt 600 -or $ht -lt 400) { continue }
+        $a = $w * $ht
+        if (& $isQuiz $h) {
+            if ($a -gt $quizArea) { $quizBest = $h; $quizArea = $a }
+        } elseif (& $isBrowser $h) {
+            if ($a -gt $webArea) { $webBest = $h; $webArea = $a }
+        }
+    }
+    if ($quizBest -ne [IntPtr]::Zero) { return $quizBest }
+    if ($webBest -ne [IntPtr]::Zero) { return $webBest }
+    throw '没找到学习通/浏览器答题窗口：把答题页切到前台再试，或者显式传 -Hwnd'
+}
+
+# 屏幕截图（先把窗口抢到前台后再截，避免截到压在上面的窗口）
+function Get-SubjBitmap($h) {
+    $r = [X]::Rect($h)
+    $w = $r.Right - $r.Left; $ht = $r.Bottom - $r.Top
+    if ($w -le 0 -or $ht -le 0) { throw '目标窗口尺寸为 0，可能最小化了' }
+    $bmp = New-Object System.Drawing.Bitmap($w, $ht)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($r.Left, $r.Top, 0, 0, (New-Object System.Drawing.Size($w, $ht)))
+    $g.Dispose()
+    return $bmp
+}
+
+function Do-SubjRead([string]$out) {
+    $h = Get-SubjWindow
+    if (-not [X]::ForceFore($h)) { throw ("目标窗口没能切到前台（当前前台 hwnd=$([X]::Foreground())），拒绝读题") }
+    Start-Sleep -Milliseconds 350
+    $r = [X]::Rect($h)
+    $bmp = Get-SubjBitmap $h
+    try {
+        $lines = @(Ocr-Layout $bmp)
+        if ($KeepShot) {
+            $png = Resolve-Out 'shots\subj.png'
+            $dir = Split-Path -Parent $png
+            if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
+            $bmp.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
+        }
+        $obj = [pscustomobject]@{
+            win   = [pscustomobject]@{ x = $r.Left; y = $r.Top; w = ($r.Right - $r.Left); h = ($r.Bottom - $r.Top) }
+            title = [X]::Title($h)
+            proc  = (Get-ProcName $h)
+            lines = $lines
+        }
+        $path = Resolve-Out $out
+        [System.IO.File]::WriteAllText($path, ($obj | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding $false))
+        Write-Host ("subjread: {0} 行 -> {1}" -f $lines.Count, $path)
+    } finally { $bmp.Dispose() }
+}
+
+# 从上次读题（subj.json）的 OCR 结果里找编辑区：工具栏（段落/字体/字号/16px）下方。
+# 找不到就要求显式给坐标——纯填空框的页面本来也没有富文本工具栏。
+function Get-SubjAutoPoint {
+    $p = Resolve-Out 'subj.json'
+    if (-not (Test-Path $p)) { throw '还没读过题，无法自动定位答题框：先跑一次 subjread，或者显式给 x、y' }
+    $data = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    $lines = @($data.lines)
+    if (-not $lines.Count) { throw '上次读题没有识别到文字，无法自动定位答题框' }
+    $toolbar = @($lines | Where-Object { ([string]$_.t) -match '段落|字体|字号|16px' })
+    if ($toolbar.Count) {
+        $minX = ($toolbar | ForEach-Object { [int]$_.x } | Measure-Object -Minimum).Minimum
+        $maxY = ($toolbar | ForEach-Object { ([int]$_.y + [int]$_.h) } | Measure-Object -Maximum).Maximum
+        return @{ x = [int]($minX + 40); y = [int]($maxY + 60) }
+    }
+    $hint = @($lines | Where-Object { ([string]$_.t) -match '作答|答案|请输入|输入' })
+    if ($hint.Count) {
+        $minX = ($hint | ForEach-Object { [int]$_.x } | Measure-Object -Minimum).Minimum
+        $maxY = ($hint | ForEach-Object { ([int]$_.y + [int]$_.h) } | Measure-Object -Maximum).Maximum
+        return @{ x = [int]($minX + 20); y = [int]($maxY + 80) }
+    }
+    throw '上次读题的 OCR 结果里找不到编辑器，请显式给 x、y（窗口相对坐标，点在输入框内部）'
+}
+
+function Send-SubjText([string]$text) {
+    $sent = 0
+    foreach ($ch in $text.ToCharArray()) {
+        if ($ch -eq "`r") { continue }
+        if ($ch -eq "`n") {
+            [SK]::Down(0x0D, 0x1C); Start-Sleep -Milliseconds 30; [SK]::Up(0x0D, 0x1C)
+            Start-Sleep -Milliseconds 40
+            continue
+        }
+        if ([SK]::TypeChar($ch) -eq 2) { $sent++ }
+        Start-Sleep -Milliseconds 18
+    }
+    return $sent
+}
+
+# plan: { fields: [{ text, x?, y?, clear? }] }；x/y 是窗口相对坐标，缺省时用 subj.json 自动定位。
+function Do-SubjFill([string]$planPath) {
+    $abs = Resolve-Out $planPath
+    if (-not (Test-Path $abs)) { throw "填充清单不存在: $abs" }
+    $plan = ([System.IO.File]::ReadAllText($abs, [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
+    $h = Get-SubjWindow
+    $r = [X]::Rect($h)
+    $items = if ($null -ne $plan.fields) { @($plan.fields) } else { @($plan) }
+    $dry = ([bool]$DryRun) -or ([bool]$plan.dryRun)
+    $auto = $null
+    $points = @()
+    foreach ($it in $items) {
+        $txt = [string]$it.text
+        if (-not $txt.Trim()) { continue }
+        if ($null -ne $it.x -and $null -ne $it.y) {
+            $relX = [int]$it.x; $relY = [int]$it.y
+        } else {
+            if ($null -eq $auto) { $auto = Get-SubjAutoPoint }
+            $relX = [int]$auto.x; $relY = [int]$auto.y
+        }
+        $absX = $r.Left + $relX; $absY = $r.Top + $relY
+        if ($absX -lt $r.Left -or $absX -gt $r.Right -or $absY -lt $r.Top -or $absY -gt $r.Bottom) {
+            throw ("落点窗口内 ($relX,$relY) 超出目标窗口，拒绝点击")
+        }
+        $clear = if ($null -ne $it.clear) { [bool]$it.clear } else { $true }
+        $points += [pscustomobject]@{ text = $txt; absX = $absX; absY = $absY; relX = $relX; relY = $relY; clear = $clear }
+    }
+    if (-not $points.Count) { Write-Host '填充清单是空的'; return }
+    if ($dry) {
+        foreach ($p in $points) { Write-Host ("dry: 将点击窗口内 ({0},{1})，输入 {2} 字" -f $p.relX, $p.relY, $p.text.Length) }
+        return
+    }
+    if (-not [X]::ForceFore($h)) { throw ("目标窗口没能切到前台（当前前台 hwnd=$([X]::Foreground())），拒绝输入") }
+    Start-Sleep -Milliseconds 350
+    $info = @()
+    foreach ($p in $points) {
+        [X]::Click($p.absX, $p.absY)
+        Start-Sleep -Milliseconds 350
+        if ($p.clear) {
+            [SK]::Down(0x11, 0x1D); [SK]::Down(0x41, 0x1E); Start-Sleep -Milliseconds 40
+            [SK]::Up(0x41, 0x1E); [SK]::Up(0x11, 0x1D); Start-Sleep -Milliseconds 150
+            [SK]::Down(0x08, 0x0E); Start-Sleep -Milliseconds 40; [SK]::Up(0x08, 0x0E)
+            Start-Sleep -Milliseconds 250
+        }
+        $sent = Send-SubjText $p.text
+        Start-Sleep -Milliseconds 300
+        $info += [pscustomobject]@{ x = $p.relX; y = $p.relY; chars = $sent; wanted = $p.text.Length }
+    }
+    Start-Sleep -Milliseconds 900
+    $bmp = Get-SubjBitmap $h
+    try { $lines = @(Ocr-Layout $bmp) } finally { $bmp.Dispose() }
+    $obj = [pscustomobject]@{
+        win    = [pscustomobject]@{ x = $r.Left; y = $r.Top; w = ($r.Right - $r.Left); h = ($r.Bottom - $r.Top) }
+        title  = [X]::Title($h)
+        proc   = (Get-ProcName $h)
+        fields = $info
+        lines  = $lines
+    }
+    $out = if ($OutJson) { $OutJson } else { 'subjfill.json' }
+    $path = Resolve-Out $out
+    [System.IO.File]::WriteAllText($path, ($obj | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding $false))
+    $total = ($info | ForEach-Object { [int]$_.chars } | Measure-Object -Sum).Sum
+    Write-Host ("subjfill: {0} 处 / {1} 字 -> {2}" -f $info.Count, $total, $path)
+}
+
 # ---------------- 入口 ----------------
 
 # 只清过期的（默认 24 小时，截图 2 小时），别把正在用的中间结果删了
 Clear-StaleArtifacts
 
+$script:PrevForeground = [X]::Foreground()
+try {
 switch ($Action) {
     'scan' {
         $r = Do-Scan
@@ -1502,6 +1773,13 @@ switch ($Action) {
     'ocr' {
         Do-Ocr $(if ($OutJson) { $OutJson } else { 'ocr.json' })
     }
+    'subjread' {
+        Do-SubjRead $(if ($OutJson) { $OutJson } else { 'subj.json' })
+    }
+    'subjfill' {
+        if (-not $Plan) { throw 'subjfill 需要 -Plan（JSON 文件）' }
+        Do-SubjFill $Plan
+    }
     'ocrpass' {
         Do-OcrPass $(if ($OutJson) { $OutJson } else { 'ocr.json' }) $N $From
     }
@@ -1513,6 +1791,16 @@ switch ($Action) {
     }
     'clean' {
         Clear-AllArtifacts
+    }
+}
+} finally {
+    # 扫描/填充完把原来的窗口（通常是 DSH）切回来，别把用户留在学习通窗口里
+    if ($script:PrevForeground -ne [IntPtr]::Zero) {
+        try {
+            if ([X]::IsWindowVisible($script:PrevForeground)) {
+                [void][X]::ForceFore($script:PrevForeground)
+            }
+        } catch { }
     }
 }
 

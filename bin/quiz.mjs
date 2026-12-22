@@ -17,7 +17,7 @@
  * 只填充，不提交。手动边界见 README「人的活和程序的活」。
  */
 import { readFileSync } from 'node:fs'
-import { status, scan, run, redo, applyAnswers, verify, fix, wrongQuestions, windows, clean, ocrScreen, clickPoint } from '../lib/core.js'
+import { status, scan, run, redo, applyAnswers, verify, fix, wrongQuestions, windows, clean, ocrScreen, clickPoint, readText, fillText } from '../lib/core.js'
 
 function parseArgs(argv) {
   const out = { _: [] }
@@ -72,6 +72,12 @@ const HELP = `屏幕答题自动填充（只填充，不提交）
   redo   [--dry-run]                    找「重做/再做一次」按钮并点击
   wrong                                 读批改结果页文本，列出错题与正确答案（只读）
 
+主观题 / 填空题（文本作答）:
+  text-read                             截学习通/浏览器窗口 OCR 读题，返回每行文字 + 窗口相对坐标
+  text-fill --text "答案" [--x 1100 --y 700] [--clear false] [--dry-run]
+  text-fill --text-file answer.txt      从文件读答案（长文本建议用文件）
+                                        x、y 省略时自动定位编辑器；只填，不提交
+
 图像模式（网页层不暴露无障碍时用，例如 Edge / Chrome 打开的智慧树）:
   shot                                  截当前浏览器窗口整屏 OCR，输出每行文本 + 窗口相对坐标
   click  --x 158 --y 437 [--dry-run]    在窗口内按相对坐标点一下（点击前会先把目标窗口抢到前台）
@@ -97,6 +103,20 @@ try {
     case 'redo': out = await redo({ dryRun: !!(args['dry-run'] || args.dryRun) }); break
     case 'wrong': out = await wrongQuestions(); break
     case 'shot': out = await ocrScreen(); break
+    case 'text-read': out = await readText(); break
+    case 'text-fill': {
+      const text = args['text-file']
+        ? readFileSync(String(args['text-file']), 'utf8')
+        : String(args.text || '')
+      out = await fillText({
+        text,
+        x: args.x,
+        y: args.y,
+        clear: args.clear !== 'false',
+        dryRun: !!(args['dry-run'] || args.dryRun)
+      })
+      break
+    }
     case 'click':
       out = await clickPoint({ x: Number(args.x), y: Number(args.y), dryRun: !!(args['dry-run'] || args.dryRun) })
       break

@@ -1,29 +1,38 @@
 {
   "name": "dsh-auto-answer",
-  "version": "0.5.5",
+  "version": "0.8.2",
   "private": false,
   "type": "module",
-  "description": "DSH 的答题自动填充插件：Windows UI 自动化读题（不注入）、系统 OCR 认题干、按题号点选项、逐题回读。窗口与页面结构自适配，只填充不提交。",
+  "description": "DSH 的答题自动填充插件：Windows UI 自动化读题（不注入）、系统 OCR 认题干、按题号点选项、逐题回读；带左侧栏入口，可按科目浏览题库、联网校核知识点并导出 Markdown/Word。窗口与页面结构自适配，只填充不提交。",
   "keywords": ["dsh", "dsh-plugin", "cordis", "quiz", "automation", "uiautomation", "ocr", "windows", "xuexitong", "chaoxing"],
   "license": "MIT",
   "main": "lib/index.js",
   "bin": { "dsh-auto-answer": "bin/quiz.mjs", "quiz-autofill": "bin/quiz.mjs", "quiz-autofill-mcp": "mcp/server.mjs" },
   "exports": {
     ".": "./lib/index.js",
+    "./client": "./lib/client.js",
     "./core": "./lib/core.js",
     "./mcp": "./mcp/server.mjs",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
-  "files": ["lib", "bin", "ps", "mcp", "cordis.patch.yml", "README.md", "SECURITY.md"],
+  "files": ["lib", "bin", "ps", "mcp", "locale", "docs", "cordis.patch.yml", "icon.svg", "README.md", "SECURITY.md"],
   "engines": { "node": ">=22", "os": "win32" },
   "scripts": {
-    "test": "node test/smoke.mjs",
+    "test": "node test/smoke.mjs && node test/knowledge.mjs && node test/panel.mjs && node test/analyze.mjs",
+    "check": "node --check lib/client.js && node --check lib/index.js && node --check lib/api.js && node --check lib/knowledge.js && node --check lib/llm.js && node --check lib/export.js && node --check lib/answer.js",
     "leak": "node test/leak-check.mjs",
     "status": "node bin/quiz.mjs status",
     "mcp": "node mcp/server.mjs"
   },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" }
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-sidebar"]
+    }
   }
 }

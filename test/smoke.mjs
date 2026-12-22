@@ -29,19 +29,21 @@ mod.apply({
   logger: () => ({ info() { }, warn() { }, error() { } }),
   tools: { register(def) { tools[def.name] = def; return () => { } } }
 })
-for (const name of ['quiz_status', 'quiz_windows', 'quiz_scan', 'quiz_run', 'quiz_apply', 'quiz_verify', 'quiz_fix', 'quiz_redo', 'quiz_wrong', 'quiz_shot', 'quiz_click']) {
+for (const name of ['quiz_status', 'quiz_windows', 'quiz_scan', 'quiz_run', 'quiz_apply', 'quiz_verify', 'quiz_fix', 'quiz_redo', 'quiz_wrong', 'quiz_shot', 'quiz_click', 'quiz_text_read', 'quiz_text_fill', 'quiz_knowledge_list', 'quiz_knowledge_generate']) {
   ok('注册 ' + name, !!tools[name] && typeof tools[name].execute === 'function')
 }
+ok('quiz_knowledge_generate 支持 ids/replace/hint', !!tools.quiz_knowledge_generate.parameters.properties.ids && !!tools.quiz_knowledge_generate.parameters.properties.replace && !!tools.quiz_knowledge_generate.parameters.properties.hint)
 ok('quiz_scan 有 from/to/full 参数', !!tools.quiz_scan.parameters.properties.from && !!tools.quiz_scan.parameters.properties.full)
 ok('quiz_apply 要求 answers', JSON.stringify(tools.quiz_apply.parameters.required) === '["answers"]')
 ok('quiz_verify 要求 answers', JSON.stringify(tools.quiz_verify.parameters.required) === '["answers"]')
 ok('quiz_fix 要求 answers', JSON.stringify(tools.quiz_fix.parameters.required) === '["answers"]')
 ok('quiz_run 有 force 开关', !!tools.quiz_run.parameters.properties.force)
 ok('quiz_redo 有 dryRun', !!tools.quiz_redo.parameters.properties.dryRun)
+ok('quiz_text_fill 有 text/fields/dryRun 参数', !!tools.quiz_text_fill.parameters.properties.text && !!tools.quiz_text_fill.parameters.properties.fields && !!tools.quiz_text_fill.parameters.properties.dryRun)
 
 console.log('\n[2] 核心层与宿主无关')
 const core = await import(url('lib/core.js'))
-for (const fn of ['status', 'windows', 'scan', 'run', 'redo', 'applyAnswers', 'verify', 'fix', 'wrongQuestions', 'parseWrong', 'probeState', 'digest', 'reportPlan', 'ocrScreen', 'clickPoint']) {
+for (const fn of ['status', 'windows', 'scan', 'run', 'redo', 'applyAnswers', 'verify', 'fix', 'wrongQuestions', 'parseWrong', 'probeState', 'digest', 'reportPlan', 'ocrScreen', 'clickPoint', 'readText', 'fillText', 'ocrCoverage']) {
   ok('core 导出 ' + fn, typeof core[fn] === 'function')
 }
 const { dataRoot, bankPath, workDir } = await import(url('lib/store.js'))
@@ -51,10 +53,10 @@ ok('题库路径在工作目录下', bankPath().startsWith(dataRoot()) && workDi
 console.log('\n[3] 匹配桥')
 const { buildIndex, matchQuestion } = await import(url('lib/match.js'))
 const items = [
-  { type: 'single', stem: '1921年中国共产党成立后，（　）成为中国共产党人的重大时代课题。', answer: 'C' },
-  { type: 'multi', stem: '以下属于面向对象三大基本特性的有', answer: 'ABD' },
-  { type: 'judge', stem: 'HTTP 协议是无状态协议', answer: '对' },
-  { type: 'fill', stem: 'TCP 建立连接需要__次握手', answer: '3' }
+  { type: 'single', stem: '示例题干甲：关于示例主题的正确说法是（　）。', answer: 'C' },
+  { type: 'multi', stem: '示例题干乙：以下属于示例组合项的有', answer: 'ABD' },
+  { type: 'judge', stem: '示例题干丙：示例陈述为真', answer: '对' },
+  { type: 'fill', stem: '示例题干丁：示例空格__次', answer: '3' }
 ]
 const { index, count } = buildIndex(items)
 ok('索引条数', count === 4)
@@ -62,24 +64,24 @@ ok('索引条数', count === 4)
 const single = matchQuestion({
   n: 2,
   type: 'single',
-  stem: '2（单选题）1921年中国共产党诞生后）成为中国共产党人的重大时代课题。',
+  stem: '2（单选题）示例题干甲：关于示例主题的正确说法是）',
   options: [
-    { letter: 'A', text: '领导工人运动' },
-    { letter: 'B', text: '遵循马克思列宁主义' },
-    { letter: 'C', text: '“马克思主义中国化时代化”' },
-    { letter: 'D', text: '领导中国革命' }
+    { letter: 'A', text: '示例选项甲' },
+    { letter: 'B', text: '示例选项乙' },
+    { letter: 'C', text: '示例选项丙' },
+    { letter: 'D', text: '示例选项丁' }
   ]
 }, index, { threshold: 0.86, ambiguousFloor: 0.7 })
 ok('单选命中', single.status === 'hit', single.status + ' ' + single.score)
 ok('单选映射到 C', JSON.stringify(single.letters) === '["C"]', JSON.stringify(single.letters))
 
 const multi = matchQuestion({
-  n: 38, type: 'multi', stem: '以下属于面向对象三大基本特性的有',
-  options: [{ letter: 'A', text: '封装' }, { letter: 'B', text: '继承' }, { letter: 'C', text: '重载' }, { letter: 'D', text: '多态' }]
+  n: 38, type: 'multi', stem: '示例题干乙：以下属于示例组合项的有',
+  options: [{ letter: 'A', text: '示例项甲' }, { letter: 'B', text: '示例项乙' }, { letter: 'C', text: '示例项丙' }, { letter: 'D', text: '示例项丁' }]
 }, index, { threshold: 0.86, ambiguousFloor: 0.7 })
 ok('多选映射 ABD', JSON.stringify(multi.letters) === '["A","B","D"]', JSON.stringify(multi.letters))
 
-const judge = matchQuestion({ n: 76, type: 'judge', stem: 'HTTP 协议是无状态协议', options: [{ letter: 'A', text: '对' }, { letter: 'B', text: '错' }] }, index, { threshold: 0.86, ambiguousFloor: 0.7 })
+const judge = matchQuestion({ n: 76, type: 'judge', stem: '示例题干丙：示例陈述为真', options: [{ letter: 'A', text: '对' }, { letter: 'B', text: '错' }] }, index, { threshold: 0.86, ambiguousFloor: 0.7 })
 ok('判断映射到"对"', JSON.stringify(judge.letters) === '["A"]', JSON.stringify(judge.letters))
 
 const miss = matchQuestion({ n: 99, type: 'single', stem: '这是一道题库里绝对没有的题，内容完全不同', options: [{ letter: 'A', text: 'x' }] }, index, { threshold: 0.86, ambiguousFloor: 0.7 })
@@ -88,7 +90,7 @@ ok('无关题不误命中', miss.status !== 'hit', miss.status)
 console.log('\n[3.5] 扫描摘要')
 const sample = [
   { n: 1, type: 'single', stem: '下列哪个命令用于查看当前工作目录' + '很长的题干'.repeat(20), options: [{ letter: 'A', text: 'pwd' }, { letter: 'B', text: 'ls' + '很长的选项'.repeat(10) }] },
-  { n: 2, type: 'judge', stem: 'HTTP 协议是无状态协议', options: [{ letter: 'A', text: '对' }, { letter: 'B', text: '错' }] }
+  { n: 2, type: 'judge', stem: '示例题干丙：示例陈述为真', options: [{ letter: 'A', text: '对' }, { letter: 'B', text: '错' }] }
 ]
 const brief = core.digest(sample, true)
 ok('摘要首行是题型统计', brief.split('\n')[0].startsWith('共 2 题'))
@@ -98,11 +100,20 @@ ok('摘要保留选项字母', /#1\[single\].*A \| B/.test(brief.replace(/pwd|ls
 ok('摘要提示完整原文位置', brief.includes('scan.json'))
 ok('非 full 只给统计', !core.digest(sample, false).includes('#'))
 
+console.log('\n[3.6] 主观题回读校验')
+const goodText = '这是一段用于测试 OCR 回读的示例文字，内容与真实题目无关。'
+const goodOcr = [{ t: '这是一段用于测试 OCR 回读的示例文字，内容与' }, { t: '真实题目无关。' }]
+const goodCov = core.ocrCoverage(goodText, goodOcr)
+ok('归一化后能认出填入的文字', goodCov.hit === goodCov.total && goodCov.total > 0, JSON.stringify(goodCov))
+const badCov = core.ocrCoverage(goodText, [{ t: '这里完全是别的内容' }])
+ok('不相干的 OCR 不会被当成已填入', badCov.hit === 0)
+ok('空文字不报命中', core.ocrCoverage('', goodOcr).total === 0)
+
 console.log('\n[4] MCP 适配层')
 const mcpServer = path.join(HERE, '..', 'mcp', 'server.mjs')
 const mcpSrc = readFileSync(mcpServer, 'utf8')
 ok('mcp/server.mjs 存在', mcpSrc.length > 0)
-for (const tool of ['quiz_status', 'quiz_windows', 'quiz_scan', 'quiz_run', 'quiz_apply', 'quiz_verify', 'quiz_fix', 'quiz_redo', 'quiz_wrong']) {
+for (const tool of ['quiz_status', 'quiz_windows', 'quiz_scan', 'quiz_run', 'quiz_apply', 'quiz_verify', 'quiz_fix', 'quiz_redo', 'quiz_wrong', 'quiz_shot', 'quiz_click', 'quiz_text_read', 'quiz_text_fill']) {
   ok('MCP 暴露 ' + tool, mcpSrc.includes(`name: '${tool}'`))
 }
 ok('MCP 声明了 initialize', mcpSrc.includes("case 'initialize'"))
