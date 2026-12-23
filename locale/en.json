@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Auto answer · quiz and knowledge notes",
-    "description": "Adds a sidebar entry named Auto answer. From there you can browse the local question bank grouped by subject, preview or fill the Xuexitong quiz page (fills only, never submits), and ask the DSH model to summarize the questions into subject-grouped knowledge points, optionally web-checked, stored back in bank.json for later review and export as Markdown or Word."
+    "description": "Adds a sidebar entry named Auto answer. From there you can browse the local question bank grouped by subject, preview or fill the Xuexitong quiz page (fills only, never submits); when the browser exposes no accessible controls it automatically falls back to screenshot OCR mode. You can also ask the DSH model to summarize the questions into subject-grouped knowledge points, optionally web-checked, stored back in bank.json for later review and export as Markdown or Word."
   }
 }

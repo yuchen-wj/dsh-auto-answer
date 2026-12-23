@@ -119,6 +119,10 @@ const progress = await request('GET', '/progress')
 ok('GET /progress 返回进度', progress.status === 200 && progress.json.text.includes('扫描中'))
 const noConfirm = await request('POST', '/open-edge', {})
 ok('open-edge 不带确认会拒绝', noConfirm.status === 400)
+const imgNoCoords = await request('POST', '/image/click', {})
+ok('image/click 缺坐标返回 400', imgNoCoords.status === 400)
+const imgNoConfirm = await request('POST', '/image/click', { x: 1, y: 2 })
+ok('image/click 不带确认会拒绝', imgNoConfirm.status === 400)
 
 console.log('\n[6] 总结接口（假模型，不联网）')
 const fakeCtx = {

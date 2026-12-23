@@ -709,6 +709,36 @@ function Get-ScreenWindow {
         Start-Sleep -Milliseconds 120
         return $h
     }
+    # 截图模式优先找“浏览器里的学习通答题页”，其次才是学习通客户端窗口。
+    # 这样同时开着客户端首页和浏览器答题页时，不会截到客户端首页。
+    $browserQuiz = [IntPtr]::Zero; $browserQuizArea = 0
+    $clientQuiz = [IntPtr]::Zero; $clientQuizArea = 0
+    foreach ($h in [X]::All()) {
+        if (-not [X]::IsWindowVisible($h)) { continue }
+        $r = [X]::Rect($h)
+        $w = $r.Right - $r.Left; $ht = $r.Bottom - $r.Top
+        if ($w -lt 600 -or $ht -lt 400) { continue }
+        $proc = Get-ProcName $h
+        $title = [X]::Title($h)
+        $area = $w * $ht
+        if ($proc -match '^(msedge|chrome|brave|firefox|360se|qqbrowser|sogou)') {
+            if ($title -match '学习通|超星|作业作答' -and $area -gt $browserQuizArea) {
+                $browserQuiz = $h; $browserQuizArea = $area
+            }
+        } elseif ($proc -match '^(cxstudy|xuexi|chaoxing)') {
+            if ($area -gt $clientQuizArea) { $clientQuiz = $h; $clientQuizArea = $area }
+        }
+    }
+    if ($browserQuiz -ne [IntPtr]::Zero) {
+        [void][X]::ForceFore($browserQuiz)
+        Start-Sleep -Milliseconds 150
+        return $browserQuiz
+    }
+    if ($clientQuiz -ne [IntPtr]::Zero) {
+        [void][X]::ForceFore($clientQuiz)
+        Start-Sleep -Milliseconds 150
+        return $clientQuiz
+    }
     $isBrowser = { param($p) $p -match '^(msedge|chrome|brave|firefox|360se|qqbrowser|sogou)' }
     $fg = [X]::Foreground()
     if ($fg -ne [IntPtr]::Zero) {

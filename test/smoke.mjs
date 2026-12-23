@@ -43,7 +43,7 @@ ok('quiz_text_fill 有 text/fields/dryRun 参数', !!tools.quiz_text_fill.parame
 
 console.log('\n[2] 核心层与宿主无关')
 const core = await import(url('lib/core.js'))
-for (const fn of ['status', 'windows', 'scan', 'run', 'redo', 'applyAnswers', 'verify', 'fix', 'wrongQuestions', 'parseWrong', 'probeState', 'digest', 'reportPlan', 'ocrScreen', 'clickPoint', 'readText', 'fillText', 'ocrCoverage']) {
+for (const fn of ['status', 'windows', 'scan', 'run', 'redo', 'applyAnswers', 'verify', 'fix', 'wrongQuestions', 'parseWrong', 'probeState', 'digest', 'reportPlan', 'ocrScreen', 'ocrScreenResult', 'clickPoint', 'readText', 'fillText', 'ocrCoverage', 'analyzeTree', 'analyzePage']) {
   ok('core 导出 ' + fn, typeof core[fn] === 'function')
 }
 const { dataRoot, bankPath, workDir } = await import(url('lib/store.js'))
