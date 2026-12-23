@@ -31,13 +31,13 @@
 浏览器页面读不到可控制的无障碍控件时，「扫描当前页」和「开始填充」会自动切到截图模式：不靠选项控件，改用整窗截图 + OCR，返回每行文字和窗口内坐标。面板下方的「截图模式」区可以重新截图读题、填 x/y 点一次（点之前会确认，且不会提交）；OCR 文本也可以交给模型判断该点哪里。
 
 数据目录解析顺序不变：`QUIZ_HOME` → `$DSH_HOME/auto-answer` → `~/.quiz-autofill`。
-面板接口在 `/api/auto-answer/*`，没有 Web 宿主的环境（纯命令行、MCP）不会注册这些接口，原有用法不受影响。
+面板接口在 `/api/auto-answer/*`，只在 DSH Web 宿主注册。
 
 对应工具：`quiz_knowledge_list`（翻阅）、`quiz_knowledge_generate`（总结并保存，不传 ids 就是全部题目；支持 `webSearch`、`webLimit`、`replace`、`hint`）。
 
 还没做完、需要等真实页面素材再验证的功能（多空填空题、自动翻页、混合页一键作答等）记在 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
-## 它通用到什么程度
+## 工作方式
 
 | 维度 | 现状 |
 |---|---|
@@ -49,22 +49,6 @@
 | 漏题检测 | 扫描时按纵向单向下滚并做覆盖率校验：缺的题逐个跳回去补扫；**连续缺 ≥2 题会报告「步长偏大」并给出建议步长** |
 | 主观题 / 填空题 | 文本模式：OCR 读题 + 点进答题框逐字输入（不用剪贴板），支持多个填空框，填后 OCR 回读 |
 | 提交/交卷 | 黑名单，任何情况下都不点 |
-| 宿主 | 见下面的「支持矩阵」——这是 DSH 插件，官方支持 DSH / koishi 系 |
-
-## 支持矩阵
-
-| 形态 | 支持程度 | 怎么用 |
-|---|---|---|
-| cordis 插件（`quiz_*` 工具） | **官方支持**：DSH / koishi 系（`apply(ctx)` + `ctx.tools.register` 契约） | 见「用法 B」 |
-| 引擎 + 核心库 + 命令行 | 官方支持，随便哪个终端 | `node bin/quiz.mjs <命令>` |
-| MCP 连接器（13 个工具，`mcp/server.mjs`） | 可选，DSH 也能认；不作为对外适配承诺 | 见「用法 C」 |
-
-说明：
-
-- 项目定位是 **DSH 插件**。`lib/index.js` 用的是 cordis 契约，别的主力宿主（WorkBuddy 之类）
-  根本不加载插件里的 JS，所以不在这方面做适配。
-- 引擎（`ps/xxt.ps1`）和核心层（`lib/core.js`）本身与宿主无关，命令行随时可用；
-  这也是排障和批处理时的兜底。
 
 ---
 
@@ -77,45 +61,13 @@
 | **提交 / 交卷** | 用户 | 提交按钮是黑名单，永不点击 |
 | **查看错题详情 / 正确答案** | 用户 | 只有登录用户能看到批改结果，程序不读、不猜；看完把题号+答案交给智能体 |
 | 决定改哪几题 | 用户 | 智能体只按你给的题号去改 |
-| 打开「重做」 | 用户 **或** 明确调用 `redo` | `redo` 只在你明确让它点的时候才找「重做/再做一次」按钮；默认不自动点 |
+| 打开「重做」 | 用户 **或** 明确调用 `quiz_redo` | `quiz_redo` 只在你明确让它点的时候才找「重做/再做一次」按钮；默认不自动点 |
 
 ---
 
-## 用法 A：命令行（任何宿主 / 终端）
+## 用法：DSH 插件
 
-```powershell
-node bin/quiz.mjs status                                  # 选中了哪个窗口、多少题、是否已作答
-node bin/quiz.mjs windows                                 # 诊断：每个窗口暴露了多少元素/文档/选项
-node bin/quiz.mjs scan   --from 1 --to 999 --full          # 整页扫描（只读，约 0.9 秒/题）
-node bin/quiz.mjs run    --dry-run                         # 题库预演
-node bin/quiz.mjs run                                      # 题库真填
-node bin/quiz.mjs apply  --answers '{"1":["C"],"71":["C","D"]}'
-node bin/quiz.mjs verify --answers-file wrong.json         # 只比对，不点
-node bin/quiz.mjs fix    --answers-file wrong.json         # 只改不一致的
-node bin/quiz.mjs redo   --dry-run                         # 先看找没找到「重做」按钮
-node bin/quiz.mjs redo                                     # 点它
-node bin/quiz.mjs text-read                                # 主观题/填空题：OCR 读题
-node bin/quiz.mjs text-fill --text "答案文字"              # 填进作答框（自动定位编辑器）
-node bin/quiz.mjs text-fill --text-file answer.txt         # 长文本从文件读
-```
-
-`--answers` 两种写法都收：`{"题号":["A","C"]}` 或 `[{"n":1,"letters":["A"]}]`。
-
-数据目录：`QUIZ_HOME` → 否则 `$DSH_HOME/auto-answer` → 否则 `~/.quiz-autofill`。
-
-**产物位置**：`-OutJson` / `-Shot` 这类相对路径一律落在数据目录的 `work/` 下，不跟你的当前目录走；
-输出里会打印解析后的绝对路径。想放到别处就直接给绝对路径。
-
-**扫描摘要**：`scan --full` 是一行一题的紧凑表（题干 70 字、每个选项 24 字），够用来判答案；
-要逐字核对就读数据目录的 `work/scan.json`，那里是完整原文。
-
-**别把题目传上去**：题干、选项、题库、截图全部落在数据目录（仓库外），提交前跑
-`npm run leak` 自查——被跟踪文件里出现产物、本机路径、密钥或真实题目痕迹都会直接报错。
-细节见 [SECURITY.md](SECURITY.md)「数据落在哪」。
-
-## 用法 B：插件（DSH / koishi 系 cordis 宿主）
-
-> 这是本项目的主用法。其它宿主的插件体系（WorkBuddy 那类）不加载 cordis 插件，故不适用。
+> 这是唯一的用法：项目只做 DSH 插件，不再提供命令行或 MCP 入口。
 
 ```powershell
 cd <仓库目录>
@@ -147,7 +99,7 @@ cd <仓库目录>
 这是唯一能安全做到「一条命令从网址更新」的形态——不建议 `iex (iwr ...)`，那等于把执行权交给那个 URL。
 
 **数据不长期保存，但别按步删**：这是实时工具，读的是你此刻的屏幕；可「扫描 → 看错题 → 只改错的那几题」
-要跨好几次调用，中途把 `scan.json` / `plan.json` 删了，后面的 `fix` 就没有依据了。所以按**时间**清：
+要跨好几次调用，中途把 `scan.json` / `plan.json` 删了，后面的 `quiz_fix` 就没有依据了。所以按**时间**清：
 
 | 对象 | 保留时长 | 说明 |
 |---|---|---|
@@ -158,7 +110,7 @@ cd <仓库目录>
 | `bank.json` | **永久** | 题库，从不自动删 |
 
 - 想改保留时长：`-TtlHours 48`（截图固定不超过它和 2 小时的较小值）
-- 想立刻清空：`node bin/quiz.mjs clean`（题库保留）
+- 想立刻清空：关闭 DSH 后删除数据目录下的 `work/` 和 `shots/`（`bank.json` 保留）
 - 想完全关掉自动清理：`-Keep`
 
 | 工具 | 作用 |
@@ -178,65 +130,16 @@ cd <仓库目录>
 `work\progress.txt` 追加一行（`round=7 pct=42 已收=18 最大题号=18 用时=31s`）。
 工具看起来像卡住时先读这个文件——有新的行就是还在动，最后一行停住不动才是真卡。
 
-## 用法 C：MCP 连接器（可选）
-
-`mcp/server.mjs` 是零依赖的 stdio MCP 服务，工具和上面那张表一一对应。
-DSH 自己也认 MCP，所以想用统一入口时挂这个；不做对外宿主适配承诺。
-
-在全局 `mcp.json`（agent 目录，通常是 `~/.dsh/mcp.json`）里加一段，路径换成你的实际位置：
-
-```json
-{
-  "mcpServers": {
-    "dsh-auto-answer": {
-      "type": "stdio",
-      "command": "node",
-      "args": ["C:/Users/<你>/.dsh/plugins/dsh-auto-answer/mcp/server.mjs"]
-    }
-  }
-}
-```
-
-手动验证连接是否正常（不经过宿主）：
-
-```powershell
-'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{}}}' |
-  node mcp/server.mjs
-```
-
-## 用法 D：接进别的智能体（自己写集成）
-
-`lib/core.js` 导出普通 async 函数（`status / windows / scan / run / redo / applyAnswers / verify / fix / readText / fillText`）；
-`ps/xxt.ps1` 是纯 PowerShell 引擎，任何语言都能起子进程调：
-
-```powershell
-powershell -File ps/xxt.ps1 -Action pass   -From 1 -To 99 -OutJson scan.json
-powershell -File ps/xxt.ps1 -Action apply  -Plan plan.json      # [{"n":1,"letters":["C"]}]
-powershell -File ps/xxt.ps1 -Action verify -Plan plan.json
-powershell -File ps/xxt.ps1 -Action fix    -Plan plan.json
-powershell -File ps/xxt.ps1 -Action probe                       # 一行 PROBE {json}
-powershell -File ps/xxt.ps1 -Action redo    [-DryRun]
-powershell -File ps/xxt.ps1 -Action tree    -OutJson tree.json   # 页面结构变了时用来核对选择器
-powershell -File ps/xxt.ps1 -Action windows                      # 诊断：窗口都暴露了什么
-powershell -File ps/xxt.ps1 -Action subjread -OutJson subj.json  # 主观题/填空题：OCR 读题
-powershell -File ps/xxt.ps1 -Action subjfill -Plan subjplan.json # 填文本；plan: {fields:[{text,x?,y?}]}
-```
-
-> 宿主如果再套一层命令白名单（有的智能体会拦 `Add-Type`，而本引擎和 UIA 都要用它），
-> 就别在宿主里现场写 C# 探测窗口——直接用上面这些动作，引擎是独立子进程，不受那层限制。
-
----
-
 ## 重做 / 纠错：只改错的那几题
 
 **规矩：看到第一题已经有选择，就不要整页重扫。**
 
 - 整页重扫约 75 秒（95 题），慢在 OCR；纠错根本不需要题干文字，只要选项的选中态。
-- `verify` 只跳到给定题号读选中态，把 `cur=` 与 `want=` 摆出来，一个选项都不点。
-- `fix` 只点与 `want` 不一致的那几题，已对上的原样跳过，点完逐题回读。
-- `run` 会先探一次视野：首题已有选择就直接拒绝整页重填；确实要重排加 `force`。
+- `quiz_verify` 只跳到给定题号读选中态，把 `cur=` 与 `want=` 摆出来，一个选项都不点。
+- `quiz_fix` 只点与 `want` 不一致的那几题，已对上的原样跳过，点完逐题回读。
+- `quiz_run` 会先探一次视野：首题已有选择就直接拒绝整页重填；确实要重排加 `force`。
 
-流程通常是：你提交 → 你看错题详情 → 你把错题和正确答案告诉我（或贴图）→ `verify` 比对 → `fix` 只改那几题 → 你提交。
+流程通常是：你提交 → 你看错题详情 → 你把错题和正确答案告诉我（或贴图）→ `quiz_verify` 比对 → `quiz_fix` 只改那几题 → 你提交。
 
 ## 题库
 
@@ -253,7 +156,7 @@ powershell -File ps/xxt.ps1 -Action subjfill -Plan subjplan.json # 填文本；p
 ```
 
 匹配是「归一化 + 二元组 Dice + 编辑距离」取大，能吃掉空格、标点、全半角、少量 OCR 错字。
-题库命中率不高时不必硬凑：把题干贴给智能体判答案，再用 `apply` / `fix`。
+题库命中率不高时不必硬凑：把题干贴给智能体判答案，再用 `quiz_apply` / `quiz_fix`。
 
 ## 已知边界
 
@@ -273,57 +176,47 @@ powershell -File ps/xxt.ps1 -Action subjfill -Plan subjplan.json # 填文本；p
 
 Chromium 系应用的**渲染器无障碍树默认是关的**。这时候 UIA 只看得到浏览器外壳——
 标题栏按钮、工具栏、标签页，几十个元素，没有 `Document`，更没有 `RadioButton` / `CheckBox`。
-本工具靠「数选项控件」选窗口，于是一个都数不到，直接报「没找到像答题页的窗口」。
+本工具靠「数选项控件」选窗口，于是一个都数不到。
 
-这**不是**「窗口没在前台」，把窗口拉到前台也不会变。遇到时的判断顺序：
+这**不是**「窗口没在前台」，把窗口拉到前台也不会变。判断方法：在 DSH 里让智能体调用
+`quiz_windows`，或看扫描结果里的告警。`元素 / 文档 / 选项` 全是 0、类名是
+`Chrome_WidgetWin_1`、`RootView`、`ClientView` 的，就是外壳没带网页层。
 
-```powershell
-node bin/quiz.mjs windows
-```
+现在遇到这种情况不需要手动选模式：
 
-输出里那几列就是答案：`元素 / 文档 / 选项` 全是 0、并且类名是 `Chrome_WidgetWin_1`、
-`RootView`、`ClientView` 的，就是外壳没带网页层。工具这时会点名告警，不会闷着报「没找到」。
+1. 「扫描当前页 / 开始填充」会**自动切到截图模式**（见下一节），用整窗 OCR 读题。
+2. 想继续用无障碍：点面板的「用无障碍 Edge 打开」，或退出浏览器后用
+   `--force-renderer-accessibility` 重启；页内未提交的作答状态可能丢。
+3. 也可以换回原生控件页面（选项是真的 `RadioButton` / `CheckBox`）。
 
-三条出路：
+> 实测：Edge 对这个启动参数不认（Chrome 认），所以浏览器里答题通常走截图模式。
 
-1. **带参数重启浏览器**，让渲染器把无障碍树暴露出来：
-   ```powershell
-   & "$env:ProgramFiles(x86)\Microsoft\Edge\Application\msedge.exe" --force-renderer-accessibility
-   ```
-   代价是要先完全退出原来的浏览器，页内未提交的作答状态可能丢。
-2. **换回原生控件页面**（旧版学习通客户端、WinForms/原生控件窗口），选项是真的 `RadioButton`/`CheckBox`。
-3. **走图像模式**（已内置，见下一节）：不依赖无障碍树，截图 OCR 看题，按坐标点选。
-
-> 实测：Edge 对这个启动参数不认（Chrome 认），所以浏览器里答题基本只能走图像模式。
-
-## 图像模式（网页层不给 UIA 时用）
+## 截图模式（浏览器无障碍读不到时）
 
 原理：截目标窗口 → Windows OCR 出每行文本和坐标 → 你（人或模型）判题 → 按坐标点选项。
-**完全不碰无障碍树**，所以任何浏览器、任何网页都能用；代价是慢一点、且依赖排版规整。
+**完全不碰无障碍树**，所以任何浏览器页面都能看；代价是慢一点、依赖排版规整。
 
-```powershell
-node bin/quiz.mjs shot                       # 截当前浏览器窗口，输出每行文本 + 窗口相对坐标
-node bin/quiz.mjs click --x 158 --y 437      # 按窗口相对坐标点一下（先抢前台，抢不到就拒绝点）
-node bin/quiz.mjs click --x 158 --y 437 --dry-run   # 只看要点哪儿
-```
+自动触发：`扫描当前页` / `开始填充` 发现无障碍树里读不到可控制的选项，就直接切过来，
+不需要先点别的方式。截图会优先选标题含「学习通 / 超星 / 作业作答」的浏览器窗口，
+其次学习通客户端窗口。
 
-对应的宿主动具：`quiz_shot` / `quiz_click`（DSH、MCP 都有）。
+面板下方会出现「截图模式」区：
+
+- **截图读题**：重新截当前目标窗口，返回每行文字和窗口内 y/x 坐标；
+- **点击这个坐标**：填 x、y 后点一次，点击前会确认，**只点不提交**。
+
+对应的 DSH 工具是 `quiz_shot` / `quiz_click`。
 
 安全设计：
 
 - 坐标必须是**窗口相对**，落点超出目标窗口直接拒绝；
 - 点击前用 `ShowWindow` + Alt 解锁 + `SetForegroundWindow` 抢前台，抢不到就报错而不是乱点
   （不加这一步时，点击会落到挡在前面的窗口上，表现就是「点了没反应」）；
-- `--dry-run` 只打印不点；
-- 截图默认不落盘。
+- 截图默认不落盘；
+- 目前只自动切模式、读题和按坐标点击，**不会自动从 OCR 里拆选项并按题库点击**
+  （见 [docs/ROADMAP.md](docs/ROADMAP.md)）。
 
-实战流程（智慧树判断题 5 题，Edge 里跑通）：
-
-1. `shot` 读题目文本 → 2. 判答案 → 3. `click` 点选项 → 4. 点「下一题」→ 5. 重复。
-   答题进度 20% → 40% → 60% → 80% 一路推进，最后一张截图确认第 5 题也勾上了。
-
-局限：OCR 常常只认到题干、认不到浅灰小字选项，选项坐标要靠截图排版推算；
-换一套排版就得重新量一次（同一页内布局固定时可以复用）。
+局限：OCR 常常只认到题干、认不到浅灰小字选项；选项坐标要靠画面判断，换一套排版可能要重新确认。
 
 ## 主观题 / 填空题（文本模式）
 
@@ -346,11 +239,8 @@ node bin/quiz.mjs click --x 158 --y 437 --dry-run   # 只看要点哪儿
 - **回读校验是粗筛**：Windows OCR 对长段落偶有错字，命中比例低时会明确提示「建议看一眼屏幕」，别把它当 100% 保证。
 - 自动定位依赖上一次 `subj.json`，所以先读题再填；直接填且不给 x/y 会报错。
 
-```powershell
-node bin/quiz.mjs text-read
-node bin/quiz.mjs text-fill --text "这里填答案正文"
-# 多个空：fields 走 core/MCP 的 quiz_text_fill，或直接写 subjplan.json 给引擎
-```
+面板里操作：点「读题（主观题）」→ 写答案或点「让模型作答」→ 点「填入答案」。
+对应的 DSH 工具是 `quiz_text_read` / `quiz_text_fill`。
 
 ## 安全
 
@@ -371,7 +261,7 @@ Unblock-File .\ps\xxt.ps1                                   # 仅当文件是从
 ## 开发
 
 ```powershell
-node test/smoke.mjs                              # 模块加载 + 工具注册 + 核心层 + 匹配桥 + MCP 清单
+node test/smoke.mjs                              # 模块加载 + 工具注册 + 核心层 + 匹配桥
 node test/leak-check.mjs                         # 提交前自查：产物/本机路径/密钥/真实题目
 $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一次客户端
 ```
@@ -424,6 +314,8 @@ $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一�
 - 0.8.3：浏览器无障碍树读不到可控制的选项时，「扫描当前页 / 开始填充」自动切到**截图模式**：
   整窗截图 + OCR 返回文本与窗口内坐标；面板新增「截图模式」区（截图读题、按 x/y 点一次），
   点击前必须确认、不提交；OCR 失败会明确回报。
+- 0.9.0：收敛为**只做 DSH 插件**：移除命令行 `bin/quiz.mjs`、MCP 服务、对外
+  `./core` 导出和旧浏览器扩展入口；内部 `lib/core.js`、`lib/api.js` 继续供插件后台使用。
 
 ## 许可
 

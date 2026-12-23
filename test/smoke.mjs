@@ -1,6 +1,6 @@
 /**
  * 冒烟测试：node test/smoke.mjs
- *   1) 模块能加载、七个工具都注册上（cordis 适配层）
+ *   1) 模块能加载、DSH 工具都注册上
  *   2) 核心层不依赖宿主：core.js 的导出齐全
  *   3) 题库匹配桥在真实题目上给出正确选项
  *   4) 设 QUIZ_INTEGRATION=1 时，真的调用引擎拿一次页面状态（会开 powershell）
@@ -109,15 +109,7 @@ const badCov = core.ocrCoverage(goodText, [{ t: '这里完全是别的内容' }]
 ok('不相干的 OCR 不会被当成已填入', badCov.hit === 0)
 ok('空文字不报命中', core.ocrCoverage('', goodOcr).total === 0)
 
-console.log('\n[4] MCP 适配层')
-const mcpServer = path.join(HERE, '..', 'mcp', 'server.mjs')
-const mcpSrc = readFileSync(mcpServer, 'utf8')
-ok('mcp/server.mjs 存在', mcpSrc.length > 0)
-for (const tool of ['quiz_status', 'quiz_windows', 'quiz_scan', 'quiz_run', 'quiz_apply', 'quiz_verify', 'quiz_fix', 'quiz_redo', 'quiz_wrong', 'quiz_shot', 'quiz_click', 'quiz_text_read', 'quiz_text_fill']) {
-  ok('MCP 暴露 ' + tool, mcpSrc.includes(`name: '${tool}'`))
-}
-ok('MCP 声明了 initialize', mcpSrc.includes("case 'initialize'"))
-ok('MCP 声明了 tools/call', mcpSrc.includes("case 'tools/call'"))
+console.log('\n[4] 包与插件清单')
 const pkg = JSON.parse(readFileSync(path.join(HERE, '..', 'package.json'), 'utf8'))
 ok('包名是 dsh-auto-answer', pkg.name === 'dsh-auto-answer')
 ok('cordis 补丁指向 dsh-auto-answer', readFileSync(path.join(HERE, '..', 'cordis.patch.yml'), 'utf8').includes('dsh-auto-answer'))
