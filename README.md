@@ -316,6 +316,8 @@ $env:QUIZ_INTEGRATION=1; node test/smoke.mjs     # 多跑一项：真的问一�
   点击前必须确认、不提交；OCR 失败会明确回报。
 - 0.9.0：收敛为**只做 DSH 插件**：移除命令行 `bin/quiz.mjs`、MCP 服务、对外
   `./core` 导出和旧浏览器扩展入口；内部 `lib/core.js`、`lib/api.js` 继续供插件后台使用。
+- 0.9.1：修复纯 DSH 化后左侧栏面板接口 404：把 `webServer` 加入插件 `inject`，
+  确保面板的 `/api/auto-answer/*` 路由在 `webServer` 就绪后再注册；注册成功/失败会写日志。
 
 ## 许可
 
